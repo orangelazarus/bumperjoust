@@ -15,6 +15,14 @@ Bumper cars with lances. Made with Godot 4.8 (standard build, no C#). No externa
 - Rams damage cars, mainly the one being hit. Ramming a wreck partly hurts its rider.
 - First to 3 rounds. If everyone is wrecked, or time runs out, the healthiest rider wins.
 
+## Arenas
+
+Classic, Grand, Colossal and Tiltyard (long and narrow). Obstacles can be off, a few or lots, and are placed at random each round:
+
+- **Pillars** block lances.
+- **Tyre stacks** soak up your speed. Lances pass over them.
+- **Pinball bumpers** throw you back. Lances pass over them.
+
 ## Controls
 
 | | Drive | Lance |
@@ -33,9 +41,10 @@ Esc or Start pauses. With two players, a single gamepad goes to Player 2.
 
 - `scripts/rules.gd`: every tuning number and the damage formulas. Start here to change the feel.
 - `scripts/joust_match.gd`: collisions, strikes, rounds. `scripts/car.gd`: driving and the car model.
+- `scripts/arena_map.gd`: arena sizes and random obstacles. `scripts/arena.gd` draws them.
 - `scripts/ai_driver.gd`, `scripts/player_driver.gd`: who controls a car.
 - `scripts/player_view.gd`: camera and HUD. `scripts/main.gd`: menus.
 
 Tests: `godot --headless --path . -s tests/run_tests.gd`
 
-Release: `git tag v0.2.0 && git push origin v0.2.0`. GitHub Actions tests, builds and publishes it.
+Release: `git tag v0.3.0 && git push origin v0.3.0`. GitHub Actions tests, builds and publishes it.

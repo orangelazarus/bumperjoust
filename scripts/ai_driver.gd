@@ -49,7 +49,7 @@ func think(car: Car, cars: Array[Car], dt: float) -> void:
 			var closing := maxf((car.vel - target.vel).dot(to / maxf(dist, 0.01)), 7.0)
 			var lead: float = level.lead * minf(dist / closing, 1.2)
 			var side := to.normalized().orthogonal() * _swerve * clampf(dist / 12.0, 0.0, 1.0)
-			_drive_to(car, Arena.clamp_inside(target.pos + target.vel * lead + side, 2.0))
+			_drive_to(car, car.map.clamp_inside(target.pos + target.vel * lead + side, 2.0))
 			# Circle a wreck until its lance has fallen behind, then go in.
 			if target.wrecked() and dist < 14.0 and _flank < 4.0:
 				var guard := angle_difference(target.lance_angle, (-to).angle())
@@ -59,7 +59,7 @@ func think(car: Car, cars: Array[Car], dt: float) -> void:
 					if way == 0.0:
 						way = 1.0
 					var ring := (-to).normalized().rotated(way * 0.8) * 7.5
-					_drive_to(car, Arena.clamp_inside(target.pos + ring, 2.0))
+					_drive_to(car, car.map.clamp_inside(target.pos + ring, 2.0))
 			# After an impact, or when tangled up with no speed, get clear.
 			if (car.since_contact < 0.1 and _timer <= 0.0) or (dist < 4.5 and car.vel.length() < 4.0):
 				_start_retreat(car)
@@ -91,7 +91,7 @@ func _start_retreat(car: Car) -> void:
 	_flank = 0.0
 	var best := -INF
 	for i in 12:
-		var p := Arena.clamp_inside(Vector2.from_angle(TAU * i / 12.0) * 40.0, 4.0)
+		var p := car.map.push_out(car.map.clamp_inside(Vector2.from_angle(TAU * i / 12.0) * car.map.half_x * 1.33, 4.0), 2.5)
 		var away := p - car.pos
 		var score := p.distance_to(target.pos) + 14.0 * away.normalized().dot(car.forward())
 		# Do not drive back through the opponent.
@@ -102,6 +102,7 @@ func _start_retreat(car: Car) -> void:
 
 
 func _drive_to(car: Car, point: Vector2) -> void:
+	point = car.map.detour(car.pos, point)
 	var err := angle_difference(car.heading, (point - car.pos).angle())
 	car.steer = clampf(err * 2.5, -1.0, 1.0)
 	var gas: float = level.gas

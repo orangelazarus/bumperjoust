@@ -10,7 +10,6 @@ const LEVEL_NAMES: Array[String] = ["Squire", "Knight", "Champion"]
 var game: JoustMatch
 var arena: Arena
 var sfx: Sfx
-var difficulty := 1
 var _mode := ""
 var _views: HBoxContainer
 var _menu: Control
@@ -23,8 +22,6 @@ func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	randomize()
 	Settings.load_file()
-	arena = Arena.new()
-	add_child(arena)
 	sfx = Sfx.new()
 	add_child(sfx)
 	var ui := CanvasLayer.new()
@@ -43,7 +40,11 @@ func _ready() -> void:
 func start(mode: String) -> void:
 	_clear()
 	_mode = mode
-	game = JoustMatch.new()
+	var map := ArenaMap.new(Settings.arena, Settings.clutter)
+	arena = Arena.new(map)
+	add_child(arena)
+	game = JoustMatch.new(map)
+	game.obstacles_changed.connect(arena.show_obstacles)
 	game.process_mode = Node.PROCESS_MODE_PAUSABLE
 	add_child(game)
 	var humans := 0
@@ -62,7 +63,7 @@ func start(mode: String) -> void:
 			var who := "You" if humans == 1 else "Player %d" % (i + 1)
 			game.add_car(Car.new(who.to_upper(), COLORS[i], true), PlayerDriver.new(i, humans == 1))
 		else:
-			game.add_car(Car.new(CPU_NAMES[i], COLORS[i]), AIDriver.new(difficulty))
+			game.add_car(Car.new(CPU_NAMES[i], COLORS[i]), AIDriver.new(Settings.skill))
 	game.endless = humans == 0
 	if humans > 0:
 		game.sfx = sfx
@@ -93,6 +94,10 @@ func _clear() -> void:
 		remove_child(game)
 		game.queue_free()
 		game = null
+	if arena:
+		remove_child(arena)
+		arena.queue_free()
+		arena = null
 
 
 func _process(_dt: float) -> void:
@@ -151,12 +156,16 @@ func _build_menu() -> Control:
 	box.add_child(_button("duel", "Duel  -  you vs 1 CPU", start.bind("duel")))
 	box.add_child(_button("melee", "Melee  -  you vs 3 CPUs", start.bind("melee")))
 	box.add_child(_button("versus", "2 Players  -  split screen", start.bind("versus")))
-	var level := _button("level", "", Callable())
-	level.text = "CPU skill:  " + LEVEL_NAMES[difficulty]
-	level.pressed.connect(func() -> void:
-		difficulty = (difficulty + 1) % LEVEL_NAMES.size()
-		level.text = "CPU skill:  " + LEVEL_NAMES[difficulty])
-	box.add_child(level)
+	var row := HBoxContainer.new()
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", 10)
+	row.add_child(_choice("skill", "CPU", LEVEL_NAMES))
+	var arenas: Array[String] = []
+	for a: Dictionary in ArenaMap.ARENAS:
+		arenas.append(a.name)
+	row.add_child(_choice("arena", "Arena", arenas))
+	row.add_child(_choice("clutter", "Obstacles", ArenaMap.CLUTTER))
+	box.add_child(row)
 	box.add_child(_look_sliders())
 	box.add_child(_button("quit", "Quit", get_tree().quit))
 	box.add_child(_gap(10))
@@ -175,6 +184,29 @@ func _build_pause() -> Control:
 	box.add_child(_button("again", "Restart match", func() -> void: start(_mode)))
 	box.add_child(_button("menu", "Main menu", show_menu))
 	return root
+
+
+## Button that steps through the values of one Settings field.
+func _choice(field: String, title: String, names: Array[String]) -> Button:
+	var b := _button(field, "", Callable())
+	b.custom_minimum_size.x = 226
+	var current := func() -> int:
+		match field:
+			"skill": return Settings.skill
+			"arena": return Settings.arena
+		return Settings.clutter
+	var label := func() -> void: b.text = "%s:  %s" % [title, names[current.call()]]
+	label.call()
+	b.pressed.connect(func() -> void:
+		var next: int = (current.call() + 1) % names.size()
+		match field:
+			"skill": Settings.skill = next
+			"arena": Settings.arena = next
+			"clutter": Settings.clutter = next
+		Settings.save_file()
+		label.call()
+		start("attract"))  # Show the choice behind the menu.
+	return b
 
 
 func _look_sliders() -> Control:

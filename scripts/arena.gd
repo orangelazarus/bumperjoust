@@ -2,45 +2,14 @@ class_name Arena
 extends Node3D
 ## The octagonal floor, padded walls, stands and lighting.
 
-const HALF_X := 30.0
-const HALF_Z := 21.0
-const CORNER := 9.0          ## Length cut off each corner.
-const S := 0.70710678
-const NORMALS: Array[Vector2] = [
-	Vector2(1, 0), Vector2(-1, 0), Vector2(0, 1), Vector2(0, -1),
-	Vector2(S, S), Vector2(S, -S), Vector2(-S, S), Vector2(-S, -S),
-]
-
+var map: ArenaMap
 var _crowd_mat: ShaderMaterial
 var _excite := 0.0
+var _props: Node3D
 
 
-## Distance from the centre to the wall whose outward normal is n.
-static func wall_distance(n: Vector2) -> float:
-	if n.y == 0.0:
-		return HALF_X
-	if n.x == 0.0:
-		return HALF_Z
-	return (HALF_X + HALF_Z - CORNER) * S
-
-
-static func clamp_inside(p: Vector2, margin: float) -> Vector2:
-	for n in NORMALS:
-		var over := p.dot(n) - (wall_distance(n) - margin)
-		if over > 0.0:
-			p -= n * over
-	return p
-
-
-## Corners of the octagon grown outwards by `grow`.
-static func corners(grow := 0.0) -> PackedVector2Array:
-	var x := HALF_X + grow
-	var z := HALF_Z + grow
-	var c := CORNER + grow * (2.0 - sqrt(2.0))
-	return PackedVector2Array([
-		Vector2(x, -z + c), Vector2(x, z - c), Vector2(x - c, z), Vector2(-x + c, z),
-		Vector2(-x, z - c), Vector2(-x, -z + c), Vector2(-x + c, -z), Vector2(x - c, -z),
-	])
+func _init(p_map: ArenaMap) -> void:
+	map = p_map
 
 
 func cheer(amount: float) -> void:
@@ -110,10 +79,10 @@ void fragment() {
 """
 	var mat := ShaderMaterial.new()
 	mat.shader = sh
-	mat.set_shader_parameter("half_size", Vector2(HALF_X, HALF_Z))
-	mat.set_shader_parameter("corner", CORNER)
+	mat.set_shader_parameter("half_size", Vector2(map.half_x, map.half_z))
+	mat.set_shader_parameter("corner", map.corner)
 	var plane := PlaneMesh.new()
-	plane.size = Vector2(160, 140)
+	plane.size = Vector2(map.half_x, map.half_z) * 2.0 + Vector2(100, 100)
 	Car._mesh(self, plane, mat, Vector3.ZERO)
 
 
@@ -121,7 +90,7 @@ func _walls() -> void:
 	var red := Car._mat(Color(0.75, 0.13, 0.15), 0.6)
 	var cream := Car._mat(Color(0.93, 0.87, 0.74), 0.6)
 	var rail := Car._mat(Color(0.95, 0.7, 0.25), 0.3, 0.6)
-	var pts := corners(0.3)
+	var pts := map.corners(0.3)
 	var bulbs: Array[Vector3] = []
 	var k := 0
 	for i in pts.size():
@@ -167,7 +136,7 @@ func _stands() -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 7
 	for tier in 5:
-		var pts := corners(7.0 + tier * 1.8)
+		var pts := map.corners(7.0 + tier * 1.8)
 		var h := 0.6 + tier * 0.9
 		for i in pts.size():
 			var a := pts[i]
@@ -215,3 +184,47 @@ void fragment() { ALBEDO = tint; ROUGHNESS = 0.9; }
 	mi.multimesh = mm
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(mi)
+
+
+## Rebuild the obstacles from the map. Called at the start of every round.
+func show_obstacles() -> void:
+	if _props:
+		_props.queue_free()
+	_props = Node3D.new()
+	add_child(_props)
+	var red := Car._mat(Color(0.75, 0.13, 0.15), 0.6)
+	var cream := Car._mat(Color(0.93, 0.87, 0.74), 0.6)
+	var gold := Car._mat(Color(0.95, 0.7, 0.25), 0.3, 0.6)
+	var rubber := Car._mat(Color(0.07, 0.07, 0.08), 0.95)
+	var tread := Car._mat(Color(0.85, 0.82, 0.75), 0.9)
+	var teal := Car._mat(Color(0.05, 0.5, 0.55), 0.4)
+	var lit := StandardMaterial3D.new()
+	lit.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	lit.albedo_color = Color(0.45, 1.0, 0.95)
+	for o in map.obstacles:
+		var at := Vector3(o.pos.x, 0, o.pos.y)
+		match o.kind:
+			ArenaMap.Kind.PILLAR:
+				for k in 5:
+					Car._mesh(_props, _drum(o.radius * 0.93, 0.5), red if k % 2 else cream, at + Vector3(0, 0.25 + k * 0.5, 0))
+				Car._mesh(_props, _drum(o.radius, 0.3), gold, at + Vector3(0, 0.15, 0))
+				Car._mesh(_props, _drum(o.radius, 0.2), gold, at + Vector3(0, 2.55, 0))
+			ArenaMap.Kind.TYRES:
+				for k in 2:
+					var ring := TorusMesh.new()
+					ring.outer_radius = o.radius
+					ring.inner_radius = o.radius * 0.45
+					Car._mesh(_props, ring, tread if k else rubber, at + Vector3(0, 0.28 + k * 0.5, 0))
+			ArenaMap.Kind.BUMPER:
+				Car._mesh(_props, _drum(o.radius * 0.8, 0.9), teal, at + Vector3(0, 0.45, 0))
+				Car._mesh(_props, _drum(o.radius, 0.22), lit, at + Vector3(0, 0.45, 0))
+				Car._mesh(_props, _drum(o.radius * 0.95, 0.15), cream, at + Vector3(0, 0.95, 0))
+
+
+func _drum(radius: float, height: float) -> CylinderMesh:
+	var c := CylinderMesh.new()
+	c.top_radius = radius
+	c.bottom_radius = radius
+	c.height = height
+	c.radial_segments = 32
+	return c

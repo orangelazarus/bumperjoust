@@ -6,12 +6,15 @@ extends Node3D
 signal message(text: String, seconds: float)
 signal shake(pos: Vector2, amount: float)
 signal match_finished(winner: Car)
+signal obstacles_changed
 
 enum Phase { COUNTDOWN, FIGHT, ROUND_END, MATCH_END }
 
 const WINS_NEEDED := 3
 const ROUND_TIME := 99.0
 
+var map: ArenaMap
+var rng := RandomNumberGenerator.new()
 var cars: Array[Car] = []
 var scores: Array[int] = []
 var phase := Phase.COUNTDOWN
@@ -26,8 +29,14 @@ var _count := 0
 var _stalemate := 0.0
 
 
+func _init(p_map: ArenaMap = null) -> void:
+	map = p_map if p_map else ArenaMap.new()
+	rng.randomize()
+
+
 func add_car(car: Car, driver: RefCounted) -> void:
 	car.driver = driver
+	car.map = map
 	cars.append(car)
 	scores.append(0)
 	add_child(car)
@@ -36,17 +45,19 @@ func add_car(car: Car, driver: RefCounted) -> void:
 func start_round() -> void:
 	round_no += 1
 	_toughness = Rules.MELEE_TOUGHNESS if cars.size() > 2 else 1.0
+	map.scatter(rng)
+	obstacles_changed.emit()
 	var n := cars.size()
 	for i in n:
-		var a := PI + TAU * i / n
-		var p := Vector2(cos(a) * 22.0, sin(a) * 14.0)
+		var p := map.spawn(i, n)
 		cars[i].reset(p, (-p).angle())
 		if cars[i].driver is PlayerDriver:
 			(cars[i].driver as PlayerDriver).reset()
 	phase = Phase.COUNTDOWN
 	timer = 3.0
 	_count = 4
-	clock = ROUND_TIME
+	# Big arenas take longer to cross.
+	clock = ROUND_TIME * clampf(map.half_x / 30.0, 1.0, 1.5)
 	_stalemate = 0.0
 	_hitstop = 0.0
 
@@ -87,6 +98,7 @@ func step(dt: float) -> void:
 			car.steer = 0.0
 		car.integrate(dt)
 		_walls(car)
+		_obstacles(car)
 	_lances()
 	for i in cars.size():
 		for j in range(i + 1, cars.size()):
@@ -98,8 +110,8 @@ func step(dt: float) -> void:
 
 
 func _walls(car: Car) -> void:
-	for n in Arena.NORMALS:
-		var depth := car.pos.dot(n) + Rules.CAR_RADIUS - Arena.wall_distance(n)
+	for n in ArenaMap.NORMALS:
+		var depth := car.pos.dot(n) + Rules.CAR_RADIUS - map.wall_distance(n)
 		if depth > 0.0:
 			car.pos -= n * depth
 			var into := car.vel.dot(n)
@@ -108,6 +120,30 @@ func _walls(car: Car) -> void:
 				if into > 3.0:
 					_play("thud", car.pos, into / 25.0)
 					car.jolt(n, into)
+
+
+func _obstacles(car: Car) -> void:
+	for o in map.obstacles:
+		var d := car.pos - o.pos
+		var reach := o.radius + Rules.CAR_RADIUS
+		if d.length_squared() >= reach * reach:
+			continue
+		var out := d.normalized() if d.length() > 0.001 else Vector2.RIGHT
+		car.pos = o.pos + out * reach
+		var into := -car.vel.dot(out)
+		if into <= 0.0:
+			continue
+		var bounce := Rules.WALL_BOUNCE
+		if o.kind == ArenaMap.Kind.TYRES:
+			bounce = Rules.TYRE_BOUNCE
+		car.vel += out * into * (1.0 + bounce)
+		if o.kind == ArenaMap.Kind.BUMPER and into > 1.0:
+			car.vel += out * maxf(0.0, Rules.BUMPER_KICK - car.vel.dot(out))
+			_play("boing", o.pos, 0.6)
+			car.jolt(-out, 12.0)
+		elif into > 3.0:
+			_play("thud", car.pos, into / 25.0)
+			car.jolt(-out, into)
 
 
 ## All strikes in a tick are measured before any is applied, so when two lances
@@ -127,12 +163,16 @@ func _lances() -> void:
 			var head := clampf(along, Rules.LANCE_LENGTH - Rules.LANCE_HEAD, Rules.LANCE_LENGTH)
 			var touching := Vector2(along - head, offset).length() < Rules.CAR_RADIUS
 			var closing := Rules.closing_speed(a.vel, b.vel, dir)
+			if touching and map.lance_obstructed(a.pos, a.pos + dir * head):
+				touching = false
 			if touching and closing > Rules.STRIKE_MIN_SPEED and a.lance_cooldown <= 0.0 and phase == Phase.FIGHT:
 				strikes.append({"a": a, "b": b, "dir": dir, "closing": closing, "offset": offset, "wreck": a.wrecked()})
 				break
 			var shaft := clampf(along, 0.0, Rules.LANCE_LENGTH)
 			if Vector2(along - shaft, offset).length() < Rules.CAR_RADIUS * 0.8:
 				a.lance_blocked = true
+		if map.lance_obstructed(a.pos, a.lance_tip()):
+			a.lance_blocked = true
 	for s in strikes:
 		_apply_strike(s.a, s.b, s.dir, s.closing, s.offset, s.wreck)
 

@@ -9,6 +9,7 @@ var display_name := "Car"
 var color := Color.RED
 var is_human := false
 var driver: RefCounted
+var map: ArenaMap
 
 # Input, written by the driver each tick.
 var throttle := 0.0

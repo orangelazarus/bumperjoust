@@ -20,9 +20,9 @@ jobs:
     timeout-minutes: 10
     strategy:
       matrix:
-        part: [rules, ai2, ai4, wreck]
+        part: [rules, ai2, ai4, wreck, maps]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Get Godot
         run: |
           mkdir -p "$RUNNER_TEMP/godot" && cd "$RUNNER_TEMP/godot"
@@ -45,7 +45,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Get Godot and export templates
         run: |
           mkdir -p "$RUNNER_TEMP/godot" && cd "$RUNNER_TEMP/godot"

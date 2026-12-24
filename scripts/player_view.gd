@@ -41,6 +41,7 @@ func setup(p_game: JoustMatch, p_car: Car, world: World3D) -> void:
 		_hud.game = game
 		_hud.car = car
 		_hud.cam = _cam
+		_hud.view = self
 		add_child(_hud)
 		game.message.connect(_hud.show_message)
 	game.shake.connect(_on_shake)
@@ -64,7 +65,7 @@ func _place(dt: float) -> void:
 	_shake = move_toward(_shake, 0.0, dt * 2.0)
 	if car == null or not car.alive():
 		_orbit += dt * 0.12
-		_cam.position = Vector3(cos(_orbit) * 27.0, 14.0, sin(_orbit) * 20.0)
+		_cam.position = Vector3(cos(_orbit) * game.map.half_x * 0.9, 7.0 + game.map.half_x * 0.23, sin(_orbit) * maxf(game.map.half_z * 0.95, 18.0))
 		_cam.look_at(Vector3(0, 0, 0))
 	else:
 		var want := car.heading
@@ -85,7 +86,7 @@ func _place(dt: float) -> void:
 			_yaw = lerp_angle(_yaw, want, 1.0 - exp(-rate * dt))
 			_height = lerpf(_height, HEIGHT, 1.0 - exp(-rate * dt))
 		var d := Vector2.from_angle(_yaw)
-		var p := Arena.clamp_inside(car.pos - d * BACK, -4.0)
+		var p := game.map.clamp_inside(car.pos - d * BACK, -4.0)
 		_cam.position = Vector3(p.x, _height, p.y)
 		_cam.look_at(Vector3(car.pos.x + d.x * 4.5, 0.8, car.pos.y + d.y * 4.5))
 	var s := _shake * _shake * 0.5
@@ -132,6 +133,7 @@ class Hud extends Control:
 	var game: JoustMatch
 	var car: Car
 	var cam: Camera3D
+	var view: PlayerView
 	var _font := FontVariation.new()
 	var _text := ""
 	var _left := 0.0
@@ -192,9 +194,10 @@ class Hud extends Control:
 			if c == car or not c.alive():
 				continue
 			var p3 := Vector3(c.pos.x, 3.0, c.pos.y)
-			if cam.is_position_behind(p3):
+			var p := Vector2(-1, -1) if cam.is_position_behind(p3) else cam.unproject_position(p3)
+			if not Rect2(Vector2.ZERO, size).has_point(p):
+				_pointer(c)
 				continue
-			var p := cam.unproject_position(p3)
 			_centered(p - Vector2(0, 8), c.display_name, 13, c.color.lightened(0.45))
 			draw_rect(Rect2(p.x - 33, p.y - 3, 66, 15), INK)
 			draw_rect(Rect2(p.x - 31, p.y - 1, 62 * c.rider_hp / 100.0, 6), Color(0.95, 0.27, 0.3))
@@ -206,6 +209,20 @@ class Hud extends Control:
 			var width := _font.get_string_size(_text, HORIZONTAL_ALIGNMENT_LEFT, -1, int(fs)).x
 			fs *= minf(1.0, (w - 40.0) / width)
 			_centered(Vector2(w / 2, h * 0.33), _text, int(fs * pop), Color(1, 0.87, 0.4))
+
+	## Arrow near the screen edge towards an opponent who is out of view.
+	func _pointer(c: Car) -> void:
+		if not car.alive():
+			return
+		var to := c.pos - car.pos
+		var dir := Vector2.from_angle(angle_difference(view.look_angle(), to.angle()) - PI / 2)
+		var at := size / 2.0 + dir * Vector2(size.x * 0.44, size.y * 0.36)
+		var side := dir.orthogonal()
+		var tri := PackedVector2Array([at + dir * 20, at - dir * 10 + side * 14, at - dir * 10 - side * 14])
+		draw_colored_polygon(tri, c.color.lightened(0.25))
+		tri.append(tri[0])
+		draw_polyline(tri, Color(0.05, 0.03, 0.08), 3.0, true)
+		_centered(at - dir * 26 + Vector2(0, 5), "%dm" % roundi(to.length()), 14, Color.WHITE)
 
 	func _bar(rect: Rect2, title: String, value: float, ghost: float, color: Color) -> void:
 		_label(Vector2(36, rect.end.y - 4), title, 14, Color.WHITE)

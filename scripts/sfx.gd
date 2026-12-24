@@ -23,6 +23,8 @@ func _ready() -> void:
 			return _noise() * exp(-t * 11.0) * (0.55 + 0.45 * signf(sin(TAU * 43.0 * t))) * 0.8),
 		"wreck": _make(1.2, func(t: float) -> float:
 			return sin(TAU * (190.0 * t - 65.0 * t * t)) * exp(-t * 2.5) * 0.5 + _noise() * exp(-t * 5.0) * 0.5),
+		"boing": _make(0.45, func(t: float) -> float:
+			return sin(TAU * (240.0 * t + 14.0 * sin(TAU * 11.0 * t))) * exp(-t * 7.0) * 0.8),
 		"tick": _make(0.12, func(t: float) -> float: return sin(TAU * 660.0 * t) * exp(-t * 25.0) * 0.6),
 		"horn": _make(0.7, func(t: float) -> float:
 			var f := 392.0 if t < 0.16 else 523.0

@@ -16,6 +16,8 @@ const HURT_POWER_LOSS := 0.25 ## Engine power lost as the car nears zero.
 const CAR_RADIUS := 1.2
 const CAR_BOUNCE := 0.65
 const WALL_BOUNCE := 0.5
+const TYRE_BOUNCE := 0.05    ## Tyre stacks soak up speed.
+const BUMPER_KICK := 13.0    ## Pinball bumpers throw you off at least this fast.
 
 # --- Lance ---
 const LANCE_LENGTH := 4.4    ## Car centre to tip.
