@@ -38,6 +38,8 @@ var _smoke: CPUParticles3D
 var _fire: CPUParticles3D
 var _paint: StandardMaterial3D
 var _lift := 0.0
+var _drift := Vector2.ZERO   ## Online: hides corrections by easing them in.
+var _drift_turn := 0.0
 var _tilt := Vector2.ZERO
 var _flying := false
 var _fly_vel := Vector3.ZERO
@@ -94,6 +96,8 @@ func reset(p_pos: Vector2, p_heading: float) -> void:
 	_lance_pivot.visible = true
 	_lift = 0.0
 	_tilt = Vector2.ZERO
+	_drift = Vector2.ZERO
+	_drift_turn = 0.0
 	for p in [_smoke, _fire] as Array[CPUParticles3D]:
 		if is_inside_tree():
 			p.restart()
@@ -160,9 +164,51 @@ func unseat(dir: Vector2, speed: float) -> void:
 	_fly_vel = Vector3(local.x, 8.0, local.y)
 
 
+## Where the car is drawn, which online may lag its true position slightly.
+func shown_pos() -> Vector2:
+	return pos + _drift
+
+
+func shown_heading() -> float:
+	return heading + _drift_turn
+
+
+## The state just jumped; keep drawing from `old_pos` and ease across.
+func ease_from(old_pos: Vector2, old_heading: float) -> void:
+	_drift = old_pos - pos
+	_drift_turn = angle_difference(heading, old_heading)
+	if _drift.length() > 5.0:
+		_drift = Vector2.ZERO
+		_drift_turn = 0.0
+
+
+const PACKED := 13
+
+func pack() -> PackedFloat32Array:
+	return PackedFloat32Array([pos.x, pos.y, vel.x, vel.y, heading, yaw_vel, lance_angle,
+		lance_cooldown, car_hp, rider_hp, throttle, steer, aim])
+
+
+func unpack(f: PackedFloat32Array, at: int) -> void:
+	pos = Vector2(f[at], f[at + 1])
+	vel = Vector2(f[at + 2], f[at + 3])
+	heading = f[at + 4]
+	yaw_vel = f[at + 5]
+	lance_angle = f[at + 6]
+	lance_cooldown = f[at + 7]
+	car_hp = f[at + 8]
+	rider_hp = f[at + 9]
+	throttle = f[at + 10]
+	steer = f[at + 11]
+	aim = f[at + 12]
+
+
 func sync_visuals(dt: float) -> void:
-	position = Vector3(pos.x, 0, pos.y)
-	rotation.y = -heading
+	var ease_out := exp(-10.0 * dt)
+	_drift *= ease_out
+	_drift_turn *= ease_out
+	position = Vector3(shown_pos().x, 0, shown_pos().y)
+	rotation.y = -shown_heading()
 	_tilt = _tilt.lerp(Vector2.ZERO, 1.0 - exp(-6.0 * dt))
 	_body.rotation = Vector3(_tilt.y, 0, -_tilt.x)
 
@@ -172,7 +218,7 @@ func sync_visuals(dt: float) -> void:
 	elif lance_blocked:
 		up = 0.55
 	_lift = lerpf(_lift, up, 1.0 - exp(-14.0 * dt))
-	_lance_pivot.rotation.y = -(lance_angle - heading)
+	_lance_pivot.rotation.y = -(lance_angle - shown_heading())
 	_lance.rotation.z = _lift
 	_guide.visible = is_human and alive() and lance_cooldown <= 0.1
 

@@ -1,6 +1,6 @@
 extends SceneTree
 ## godot --headless --path . -s tests/run_tests.gd
-## Add `-- rules`, `-- ai2`, `-- maps`, `-- wreck` or `-- ai4` to run one part; they are independent.
+## Add `-- rules`, `-- ai2`, `-- maps`, `-- net`, `-- wreck` or `-- ai4` to run one part; they are independent.
 
 var _fails := 0
 
@@ -15,6 +15,12 @@ func _initialize() -> void:
 		_test_stalemate()
 	if parts.is_empty() or "ai2" in parts:
 		_test_ai_rounds(2)
+	if parts.is_empty() or "net" in parts:
+		_test_net(0.0, 0.0)
+		_test_net(0.05, 0.05)
+		_test_net(0.12, 0.10)
+		_test_net_abuse()
+		_test_net_rejoin()
 	if parts.is_empty() or "maps" in parts:
 		_test_layouts()
 		_test_pillar()
@@ -264,3 +270,134 @@ func _test_map(arena: int) -> void:
 		check(clear, "nobody ends up inside an obstacle or wall")
 		check(judged <= n / 2, "most rounds end with an unseating")
 		m.free()
+
+
+# --- Online: a host and a client in one process, over a simulated connection ---
+
+class Pair extends RefCounted:
+	var host := NetSession.new()
+	var client := NetSession.new()
+	var links: Array[FakeLink]
+	var client_driver: RefCounted
+
+	func _init(delay: float, loss: float, p_client_driver: RefCounted, host_driver: RefCounted = null) -> void:
+		client_driver = p_client_driver
+		links = FakeLink.pair("h", "c")
+		for l in links:
+			l.delay = delay
+			l.jitter = delay * 0.4
+			l.loss = loss
+			l.rng.seed = 9
+		var people := [{"id": "h", "name": "Host"}, {"id": "c", "name": "Guest"}]
+		host.setup(links[0], "h", "h", people, 0, 1)
+		client.setup(links[1], "c", "h", people)
+		host.ready_to_play.connect(build.bind(host, host_driver if host_driver else AIDriver.new(1)))
+		client.ready_to_play.connect(build.bind(client, client_driver))
+		host.begin()
+		client.begin()
+		links[1].joined.emit("h")
+		links[0].joined.emit("c")
+
+	func build(info: Dictionary, net: NetSession, driver: RefCounted) -> void:
+		var m := JoustMatch.new(ArenaMap.new(info.arena, info.clutter))
+		m.rng.seed = 3
+		m.endless = true
+		for i in 2:
+			m.add_car(Car.new(info.names[i], Color.RED), driver if i == info.me else null)
+		net.attach(m)
+
+	func run(seconds: float, each := Callable()) -> void:
+		for i in int(seconds * 120):
+			host.tick(1.0 / 120)
+			client.tick(1.0 / 120)
+			if each.is_valid():
+				each.call()
+
+	func done() -> void:
+		host.game.free()
+		client.game.free()
+		host.free()
+		client.free()
+
+
+func _test_net(delay: float, loss: float) -> void:
+	print("online, %d ms each way, %d%% loss" % [delay * 1000, loss * 100])
+	var p := Pair.new(delay, loss, AIDriver.new(1))
+	p.run(1.0)
+	check(p.client.game != null and p.client.game.map.obstacles.size() == p.host.game.map.obstacles.size(), "client gets the host's arena")
+	# How far a correction moves my own car, and how far off the drawn cars are.
+	var fix := [0.0, 0.0, 0]
+	var agree := [0, 0]
+	p.run(45.0, func() -> void:
+		var c := p.client.game.cars[1]
+		fix[0] += c.shown_pos().distance_to(c.pos)
+		fix[1] = maxf(fix[1], c.shown_pos().distance_to(c.pos))
+		fix[2] += 1
+		agree[1] += 1
+		if p.client.game.round_no == p.host.game.round_no:
+			agree[0] += 1)
+	print("  own car: average hidden correction %.2f m, largest %.2f m, ping shown %d ms, rounds %d" % [fix[0] / fix[2], fix[1], p.client.game.ping_ms, p.host.game.round_no])
+	check(fix[0] / fix[2] < 0.35, "own car runs smoothly")
+	check(p.host.game.round_no > 1 and agree[0] > agree[1] * 0.95, "rounds stay in step")
+	check(p.host.game.cars[1].rider_hp < 100 or p.host.game.scores != [0, 0], "fighting happens")
+	# Stop everything and let the last packets land: both sides must match.
+	for l in p.links:
+		l.loss = 0.0
+	var worst := [0.0]
+	p.host.game.phase = JoustMatch.Phase.MATCH_END
+	for c in p.host.game.cars:
+		c.car_hp = 0.0
+	p.run(5.0)
+	for i in 2:
+		worst[0] = maxf(worst[0], p.host.game.cars[i].pos.distance_to(p.client.game.cars[i].pos))
+		worst[0] = maxf(worst[0], absf(p.host.game.cars[i].rider_hp - p.client.game.cars[i].rider_hp))
+	check(worst[0] < 0.05 and p.host.game.scores == p.client.game.scores, "both sides end with the same positions, health and score")
+	p.done()
+
+
+## An altered client: flips its aim every tick, wants 50x throttle, sends junk.
+class Cheat extends RefCounted:
+	var n := 0
+	func think(car: Car, _cars: Array[Car], _dt: float) -> void:
+		n += 1
+		car.throttle = 50.0
+		car.aim = wrapf(car.lance_angle + 3.0, -PI, PI)
+
+
+func _test_net_abuse() -> void:
+	print("online, cheating client")
+	var p := Pair.new(0.02, 0.0, Cheat.new(), Dummy.new())
+	p.run(3.5)
+	var seen := [0.0, 0.0, p.host.game.cars[1].lance_angle]
+	p.run(6.0, func() -> void:
+		var c := p.host.game.cars[1]
+		seen[0] = maxf(seen[0], c.vel.length())
+		seen[1] = maxf(seen[1], absf(angle_difference(seen[2], c.lance_angle)) * 120.0)
+		seen[2] = c.lance_angle)
+	check(seen[0] < 18.5, "speed limit holds (%.1f m/s)" % seen[0])
+	check(seen[1] < Rules.LANCE_TURN * 1.05, "lance speed limit holds (%.2f rad/s)" % seen[1])
+	var before := p.host.game.cars[1].rider_hp
+	var state := PackedFloat32Array()
+	state.resize(26)
+	for junk: Variant in [[], ["x"], [4], [4, NAN, NAN, NAN, NAN], [4, "a", [], {}, null], [2, 9999, 1, 0, 1, 0, 0, [3, 3], state], [3, [["unseat", [0, Vector2.RIGHT, 9.0]]]], [1, 5, state], 7, "hello"]:
+		p.links[1].send("h", var_to_bytes(junk), true)
+	p.links[1].send("h", PackedByteArray([1, 2, 3, 4, 5, 6, 7, 8, 9]), true)
+	p.run(0.5)
+	check(p.host.game.scores == [0, 0] and p.host.game.cars[1].rider_hp <= before and p.host.game.cars[0].pos.is_finite(), "junk and forged results are ignored")
+	p.done()
+
+
+func _test_net_rejoin() -> void:
+	print("online, dropped connection")
+	var p := Pair.new(0.03, 0.0, Dummy.new(), Dummy.new())
+	p.run(4.0)
+	p.links[0].left.emit("c")
+	check(p.host.game.cars[1].driver is AIDriver, "CPU takes over")
+	p.run(1.0)
+	var old := p.client.game
+	p.links[0].joined.emit("c")
+	p.run(1.0)
+	check(p.host.game.cars[1].driver is RemoteDriver and p.client.game != old, "player gets their car back")
+	check(p.client.game.cars[1].pos.distance_to(p.host.game.cars[1].pos) < 1.5, "and carries on from where it was")
+	old.free()
+	p.done()
