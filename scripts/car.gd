@@ -1,0 +1,341 @@
+class_name Car
+extends Node3D
+## One bumper car, its rider and lance. The game is played on a flat plane, so
+## the simulation is 2D: Vector2(x, z), angles clockwise seen from above.
+
+const LANCE_HEIGHT := 1.42
+
+var display_name := "Car"
+var color := Color.RED
+var is_human := false
+var driver: RefCounted
+
+# Input, written by the driver each tick.
+var throttle := 0.0
+var steer := 0.0
+var aim := 0.0               ## Desired lance angle (world).
+
+# Simulation state.
+var pos := Vector2.ZERO
+var vel := Vector2.ZERO
+var heading := 0.0
+var yaw_vel := 0.0
+var lance_angle := 0.0
+var lance_cooldown := 0.0
+var lance_blocked := false   ## Someone is inside the lance's reach.
+var car_hp := Rules.MAX_HP
+var rider_hp := Rules.MAX_HP
+var since_contact := 99.0
+
+# Visuals.
+var _body: Node3D
+var _rider: Node3D
+var _lance_pivot: Node3D
+var _lance: Node3D
+var _guide: MeshInstance3D
+var _smoke: CPUParticles3D
+var _fire: CPUParticles3D
+var _paint: StandardMaterial3D
+var _lift := 0.0
+var _tilt := Vector2.ZERO
+var _flying := false
+var _fly_vel := Vector3.ZERO
+
+
+func _init(p_name := "Car", p_color := Color.RED, p_human := false) -> void:
+	display_name = p_name
+	color = p_color
+	is_human = p_human
+	_build()
+
+
+func wrecked() -> bool:
+	return car_hp <= 0.0
+
+
+func alive() -> bool:
+	return rider_hp > 0.0
+
+
+func lance_turn() -> float:
+	return Rules.WRECK_LANCE_TURN if wrecked() else Rules.LANCE_TURN
+
+
+func forward() -> Vector2:
+	return Vector2.from_angle(heading)
+
+
+func lance_dir() -> Vector2:
+	return Vector2.from_angle(lance_angle)
+
+
+func lance_tip() -> Vector2:
+	return pos + lance_dir() * Rules.LANCE_LENGTH
+
+
+func reset(p_pos: Vector2, p_heading: float) -> void:
+	pos = p_pos
+	heading = p_heading
+	lance_angle = p_heading
+	aim = p_heading
+	vel = Vector2.ZERO
+	yaw_vel = 0.0
+	throttle = 0.0
+	steer = 0.0
+	lance_cooldown = 0.0
+	lance_blocked = false
+	since_contact = 99.0
+	car_hp = Rules.MAX_HP
+	rider_hp = Rules.MAX_HP
+	_flying = false
+	_rider.transform = Transform3D(Basis.IDENTITY, Vector3(-0.15, 0.75, 0))
+	_rider.visible = true
+	_lance_pivot.visible = true
+	_lift = 0.0
+	_tilt = Vector2.ZERO
+	for p in [_smoke, _fire] as Array[CPUParticles3D]:
+		if is_inside_tree():
+			p.restart()
+		p.emitting = false
+	sync_visuals(0.0)
+
+
+func integrate(dt: float) -> void:
+	since_contact += dt
+	lance_cooldown = maxf(0.0, lance_cooldown - dt)
+	if alive():
+		lance_angle = rotate_toward(lance_angle, aim, lance_turn() * dt)
+
+	if wrecked() or not alive():
+		# Dead weight: it can be shoved around, but it cannot drive.
+		vel = vel.move_toward(Vector2.ZERO, Rules.WRECK_FRICTION * dt)
+		yaw_vel = move_toward(yaw_vel, 0.0, 4.0 * dt)
+	else:
+		var fwd := forward()
+		var side := fwd.orthogonal()
+		var vf := vel.dot(fwd)
+		var vs := vel.dot(side)
+		var power := Rules.ACCEL * (1.0 - Rules.HURT_POWER_LOSS * (1.0 - car_hp / Rules.MAX_HP))
+		if throttle * vf < 0.0:
+			vf += throttle * Rules.BRAKE * dt
+		else:
+			vf += throttle * power * (1.0 if throttle > 0.0 else Rules.REVERSE_FACTOR) * dt
+		vf -= vf * Rules.DRAG * dt
+		vs *= exp(-Rules.GRIP * dt)
+		vel = fwd * vf + side * vs
+		var authority := clampf(absf(vf) / 5.0, 0.45, 1.0)
+		var direction := -1.0 if vf < -0.8 else 1.0
+		yaw_vel = lerpf(yaw_vel, steer * direction * Rules.TURN_RATE * authority, 1.0 - exp(-7.0 * dt))
+
+	heading = wrapf(heading + yaw_vel * dt, -PI, PI)
+	pos += vel * dt
+
+
+## Ram damage lands on the car; once the car is dead some reaches the rider.
+func hurt_car(amount: float, spill := false) -> void:
+	var to_car := minf(amount, car_hp)
+	car_hp -= to_car
+	if car_hp < 0.01:
+		car_hp = 0.0
+	if spill:
+		hurt_rider((amount - to_car) * Rules.WRECK_SPILL)
+
+
+func hurt_rider(amount: float) -> void:
+	rider_hp = maxf(0.0, rider_hp - amount)
+	if rider_hp < 0.01:
+		rider_hp = 0.0
+
+
+## Kick the body visually in the direction of a hit.
+func jolt(dir: Vector2, strength: float) -> void:
+	_tilt = (_tilt + dir.rotated(-heading) * strength * 0.02).limit_length(0.4)
+
+
+func unseat(dir: Vector2, speed: float) -> void:
+	_flying = true
+	_lance_pivot.visible = false
+	var local := dir.rotated(-heading) * clampf(speed * 0.5, 4.0, 12.0)
+	_fly_vel = Vector3(local.x, 8.0, local.y)
+
+
+func sync_visuals(dt: float) -> void:
+	position = Vector3(pos.x, 0, pos.y)
+	rotation.y = -heading
+	_tilt = _tilt.lerp(Vector2.ZERO, 1.0 - exp(-6.0 * dt))
+	_body.rotation = Vector3(_tilt.y, 0, -_tilt.x)
+
+	var up := 0.0
+	if lance_cooldown > 0.1:
+		up = 0.75
+	elif lance_blocked:
+		up = 0.55
+	_lift = lerpf(_lift, up, 1.0 - exp(-14.0 * dt))
+	_lance_pivot.rotation.y = -(lance_angle - heading)
+	_lance.rotation.z = _lift
+	_guide.visible = is_human and alive() and lance_cooldown <= 0.1
+
+	if is_inside_tree():
+		if _smoke.emitting != (car_hp < 50.0):
+			_smoke.emitting = car_hp < 50.0
+		if _fire.emitting != wrecked():
+			_fire.emitting = wrecked()
+	_paint.albedo_color = color.lerp(Color(0.09, 0.08, 0.08), 0.75 * (1.0 - car_hp / Rules.MAX_HP))
+
+	if _flying and _rider.visible:
+		_fly_vel.y -= 18.0 * dt
+		_rider.position += _fly_vel * dt
+		if _rider.position.y > 0.3:
+			_rider.rotation += Vector3(5, 2, 7) * dt
+		else:
+			_rider.position.y = 0.3
+			_fly_vel = Vector3.ZERO
+
+
+# --- Model (faces +X) ---------------------------------------------------------
+
+func _build() -> void:
+	_paint = _mat(color, 0.25, 0.3)
+	var rubber := _mat(Color(0.05, 0.05, 0.06), 0.9)
+	var chrome := _mat(Color(0.85, 0.86, 0.9), 0.2, 0.9)
+	var cream := _mat(Color(0.96, 0.91, 0.8), 0.5)
+
+	_body = Node3D.new()
+	add_child(_body)
+	var ring := TorusMesh.new()
+	ring.inner_radius = 0.82
+	ring.outer_radius = 1.2
+	_mesh(_body, ring, rubber, Vector3(0, 0.36, 0), Vector3(1.06, 1.35, 0.95))
+	var tub := CylinderMesh.new()
+	tub.top_radius = 0.86
+	tub.bottom_radius = 1.02
+	tub.height = 0.5
+	_mesh(_body, tub, _paint, Vector3(0, 0.5, 0), Vector3(1.08, 1, 0.92))
+	var ball := SphereMesh.new()
+	ball.radius = 0.5
+	ball.height = 1.0
+	_mesh(_body, ball, _paint, Vector3(0.5, 0.68, 0), Vector3(1.1, 0.62, 1.3))
+	var back := BoxMesh.new()
+	back.size = Vector3(0.22, 0.75, 1.05)
+	_mesh(_body, back, _paint, Vector3(-0.72, 1.0, 0))
+	var stripe := BoxMesh.new()
+	stripe.size = Vector3(0.24, 0.77, 0.22)
+	_mesh(_body, stripe, cream, Vector3(-0.72, 1.0, 0))
+	var glow := _mat(Color(1, 0.95, 0.7), 0.3)
+	glow.emission_enabled = true
+	glow.emission = Color(1, 0.9, 0.6)
+	glow.emission_energy_multiplier = 1.6
+	for z: float in [-0.36, 0.36]:
+		_mesh(_body, ball, chrome, Vector3(0.88, 0.72, z), Vector3.ONE * 0.3)
+		_mesh(_body, ball, glow, Vector3(0.94, 0.72, z), Vector3.ONE * 0.24)
+
+	_rider = Node3D.new()
+	add_child(_rider)
+	_rider.position = Vector3(-0.15, 0.75, 0)
+	var torso := CapsuleMesh.new()
+	torso.radius = 0.3
+	torso.height = 0.95
+	_mesh(_rider, torso, chrome, Vector3(0, 0.35, 0))
+	var tabard := CylinderMesh.new()
+	tabard.top_radius = 0.31
+	tabard.bottom_radius = 0.35
+	tabard.height = 0.36
+	_mesh(_rider, tabard, _mat(color.lightened(0.15), 0.8), Vector3(0, 0.3, 0))
+	_mesh(_rider, ball, chrome, Vector3(0, 1.02, 0), Vector3(0.56, 0.64, 0.54))
+	var visor := BoxMesh.new()
+	visor.size = Vector3(0.1, 0.07, 0.36)
+	_mesh(_rider, visor, rubber, Vector3(0.25, 1.05, 0))
+	var plume := _mat(color.lightened(0.25), 0.9)
+	for i in 4:
+		_mesh(_rider, ball, plume, Vector3(0.05 - i * 0.12, 1.4 - i * i * 0.025, 0), Vector3.ONE * (0.27 - i * 0.03))
+
+	_lance_pivot = Node3D.new()
+	_lance_pivot.position.y = LANCE_HEIGHT
+	add_child(_lance_pivot)
+	_lance = Node3D.new()
+	_lance_pivot.add_child(_lance)
+	# Striped, tapering shaft made of short sections.
+	var start := -0.5
+	var sections := 9
+	var step := (Rules.LANCE_LENGTH - 0.35 - start) / sections
+	for i in sections:
+		var c := CylinderMesh.new()
+		c.bottom_radius = lerpf(0.115, 0.05, float(i) / sections)
+		c.top_radius = lerpf(0.115, 0.05, float(i + 1) / sections)
+		c.height = step
+		c.radial_segments = 12
+		var m := _mesh(_lance, c, cream if i % 2 else _mat(color.lightened(0.1), 0.5), Vector3(start + step * (i + 0.5), 0, 0))
+		m.rotation.z = -PI / 2
+	var tip := CylinderMesh.new()
+	tip.top_radius = 0.0
+	tip.bottom_radius = 0.1
+	tip.height = 0.4
+	_mesh(_lance, tip, chrome, Vector3(Rules.LANCE_LENGTH - 0.2, 0, 0)).rotation.z = -PI / 2
+	var guard := CylinderMesh.new()
+	guard.top_radius = 0.1
+	guard.bottom_radius = 0.34
+	guard.height = 0.3
+	_mesh(_lance, guard, chrome, Vector3(0.65, 0, 0)).rotation.z = -PI / 2
+
+	# Faint line on the floor showing where a human's lance points.
+	var quad := PlaneMesh.new()
+	quad.size = Vector2(11, 0.12)
+	var gm := StandardMaterial3D.new()
+	gm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	gm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	gm.albedo_color = Color(color.lightened(0.5), 0.35)
+	_guide = _mesh(_lance_pivot, quad, gm, Vector3(Rules.LANCE_LENGTH + 5.5, 0.04 - LANCE_HEIGHT, 0))
+	_guide.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+	_smoke = _puffs(Color(0.25, 0.25, 0.27, 0.5), 1.4, 0.5)
+	_fire = _puffs(Color(1.0, 0.45, 0.1, 0.8), 0.5, 0.3)
+
+
+func _puffs(c: Color, life: float, size: float) -> CPUParticles3D:
+	var p := CPUParticles3D.new()
+	p.emitting = false
+	p.amount = 18
+	p.lifetime = life
+	p.position = Vector3(0.5, 0.9, 0)
+	p.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
+	p.emission_sphere_radius = 0.3
+	p.direction = Vector3.UP
+	p.spread = 15
+	p.gravity = Vector3(0, 1.5, 0)
+	p.initial_velocity_min = 0.8
+	p.initial_velocity_max = 1.8
+	var m := SphereMesh.new()
+	m.radius = size * 0.5
+	m.height = size
+	m.radial_segments = 8
+	m.rings = 4
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.vertex_color_use_as_albedo = true
+	m.material = mat
+	p.mesh = m
+	var ramp := Gradient.new()
+	ramp.set_color(0, c)
+	ramp.set_color(1, Color(c, 0))
+	p.color_ramp = ramp
+	add_child(p)
+	return p
+
+
+static func _mat(c: Color, rough: float, metal := 0.0) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_color = c
+	m.roughness = rough
+	m.metallic = metal
+	return m
+
+
+static func _mesh(parent: Node3D, mesh: Mesh, mat: Material, at: Vector3, scl := Vector3.ONE) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	mi.mesh = mesh
+	mi.material_override = mat
+	mi.position = at
+	mi.scale = scl
+	parent.add_child(mi)
+	return mi

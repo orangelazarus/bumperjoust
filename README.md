@@ -1,0 +1,41 @@
+# Bumper Joust
+
+Bumper cars with lances. Made with Godot 4.8 (standard build, no C#). No external assets.
+
+**Play:** download the Windows or Linux build from Releases, unpack it and run it.
+
+**Develop:** open `project.godot` in Godot and press F5.
+
+## Rules
+
+- **Rider** health at zero: you are unseated and out. **Car** health at zero: you cannot drive, but you can still aim.
+- Lance damage depends on closing speed *along the lance*, whoever is moving. The faster you charge a parked wreck's lance, the more it hurts you.
+- A wreck is the underdog: its lance swings about half as fast and does 75% damage. Circle around it and strike from the side.
+- Lance line through the rider: a clean hit, mostly rider damage. Off-centre: a glance, mostly car damage.
+- Rams damage cars, mainly the one being hit. Ramming a wreck partly hurts its rider.
+- First to 3 rounds. If everyone is wrecked, or time runs out, the healthiest rider wins.
+
+## Controls
+
+| | Drive | Lance |
+|---|---|---|
+| Solo / Player 1 | WASD | mouse turns the camera and the lance follows, or Q / E |
+| Player 2 | arrows | `,` / `.` |
+| Gamepad | left stick | right stick turns the camera and the lance follows |
+
+With a mouse or gamepad, driving is relative to the camera: forward is where you look. With Q / E aiming, the camera follows the car and WASD steers it directly.
+
+Mouse and stick look speed are set in the main and pause menus. They only affect the camera; the lance has a fixed top speed.
+
+Esc or Start pauses. With two players, a single gamepad goes to Player 2.
+
+## Code
+
+- `scripts/rules.gd`: every tuning number and the damage formulas. Start here to change the feel.
+- `scripts/joust_match.gd`: collisions, strikes, rounds. `scripts/car.gd`: driving and the car model.
+- `scripts/ai_driver.gd`, `scripts/player_driver.gd`: who controls a car.
+- `scripts/player_view.gd`: camera and HUD. `scripts/main.gd`: menus.
+
+Tests: `godot --headless --path . -s tests/run_tests.gd`
+
+Release: `git tag v0.2.0 && git push origin v0.2.0`. GitHub Actions tests, builds and publishes it.

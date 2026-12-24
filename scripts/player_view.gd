@@ -1,0 +1,223 @@
+class_name PlayerView
+extends SubViewportContainer
+## One player's screen (or half of it): chase camera plus HUD. With no car it
+## orbits the arena, which the menu uses as a backdrop.
+
+const BACK := 9.0
+const HEIGHT := 6.8
+const MOUSE_SENSITIVITY := 0.0025 ## Radians per pixel, at 100%.
+const STICK_SPEED := 3.5     ## Radians per second with the stick fully over, at 100%.
+
+var car: Car
+var game: JoustMatch
+var _cam: Camera3D
+var _hud: Hud
+var look_enabled := false    ## Off while a menu is open.
+var _yaw := 0.0
+var _height := HEIGHT
+var _shake := 0.0
+var _orbit := 0.0
+
+
+func setup(p_game: JoustMatch, p_car: Car, world: World3D) -> void:
+	game = p_game
+	car = p_car
+	stretch = true
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	size_flags_vertical = Control.SIZE_EXPAND_FILL
+	var vp := SubViewport.new()
+	vp.world_3d = world
+	vp.msaa_3d = Viewport.MSAA_4X
+	add_child(vp)
+	_cam = Camera3D.new()
+	_cam.fov = 62
+	_cam.far = 200
+	vp.add_child(_cam)
+	_cam.current = true
+	if car:
+		_yaw = car.heading
+		_hud = Hud.new()
+		_hud.game = game
+		_hud.car = car
+		_hud.cam = _cam
+		add_child(_hud)
+		game.message.connect(_hud.show_message)
+	game.shake.connect(_on_shake)
+	_place(1.0)
+
+
+func _on_shake(at: Vector2, amount: float) -> void:
+	if car:
+		amount *= clampf(1.6 - at.distance_to(car.pos) / 18.0, 0.15, 1.0)
+	else:
+		amount *= 0.3
+	_shake = minf(1.0, maxf(_shake, amount))
+
+
+func _process(dt: float) -> void:
+	_stick_look(dt)
+	_place(dt)
+
+
+func _place(dt: float) -> void:
+	_shake = move_toward(_shake, 0.0, dt * 2.0)
+	if car == null or not car.alive():
+		_orbit += dt * 0.12
+		_cam.position = Vector3(cos(_orbit) * 27.0, 14.0, sin(_orbit) * 20.0)
+		_cam.look_at(Vector3(0, 0, 0))
+	else:
+		var want := car.heading
+		var rate := 4.0
+		if game.phase == JoustMatch.Phase.COUNTDOWN and game.timer > 2.9:
+			_yaw = want
+		if car.wrecked():
+			# Stuck: swing round to keep the nearest threat on screen.
+			rate = 2.0
+			var best := INF
+			for c in game.cars:
+				if c != car and c.alive() and c.pos.distance_to(car.pos) < best:
+					best = c.pos.distance_to(car.pos)
+					want = (c.pos - car.pos).angle()
+		var driver := car.driver as PlayerDriver
+		if driver == null or driver.aim_mode != PlayerDriver.Aim.LOOK:
+			# Nobody is steering the camera, so follow the car.
+			_yaw = lerp_angle(_yaw, want, 1.0 - exp(-rate * dt))
+			_height = lerpf(_height, HEIGHT, 1.0 - exp(-rate * dt))
+		var d := Vector2.from_angle(_yaw)
+		var p := Arena.clamp_inside(car.pos - d * BACK, -4.0)
+		_cam.position = Vector3(p.x, _height, p.y)
+		_cam.look_at(Vector3(car.pos.x + d.x * 4.5, 0.8, car.pos.y + d.y * 4.5))
+	var s := _shake * _shake * 0.5
+	_cam.h_offset = randf_range(-s, s)
+	_cam.v_offset = randf_range(-s, s)
+
+
+## Direction the camera faces, which is also where the lance aims.
+func look_angle() -> float:
+	return _yaw
+
+
+func _input(event: InputEvent) -> void:
+	if not look_enabled or not event is InputEventMouseMotion or car == null:
+		return
+	var driver := car.driver as PlayerDriver
+	if driver == null or driver.index != 0:
+		return
+	var motion: Vector2 = (event as InputEventMouseMotion).screen_relative * Settings.mouse_look
+	if driver.aim_mode != PlayerDriver.Aim.LOOK:
+		if motion.length() < 2.0:
+			return
+		driver.aim_mode = PlayerDriver.Aim.LOOK
+	_yaw = wrapf(_yaw + motion.x * MOUSE_SENSITIVITY, -PI, PI)
+	_height = clampf(_height + motion.y * 0.012, 3.5, 11.0)
+
+
+func _stick_look(dt: float) -> void:
+	if not look_enabled or car == null or not car.driver is PlayerDriver:
+		return
+	var driver := car.driver as PlayerDriver
+	var stick := driver.look_stick()
+	if stick == Vector2.ZERO:
+		return
+	driver.aim_mode = PlayerDriver.Aim.LOOK
+	# Squared, so small pushes give fine aim.
+	var push := stick * stick.length() * Settings.stick_look * dt
+	_yaw = wrapf(_yaw + push.x * STICK_SPEED, -PI, PI)
+	_height = clampf(_height + push.y * 7.0, 3.5, 11.0)
+
+
+class Hud extends Control:
+	const INK := Color(0.05, 0.03, 0.08, 0.78)
+	var game: JoustMatch
+	var car: Car
+	var cam: Camera3D
+	var _font := FontVariation.new()
+	var _text := ""
+	var _left := 0.0
+	var _age := 0.0
+	var _ghost := Vector2(100, 100)
+
+	func _ready() -> void:
+		set_anchors_preset(Control.PRESET_FULL_RECT)
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_font.base_font = ThemeDB.fallback_font
+		_font.variation_embolden = 0.9
+
+	func show_message(text: String, seconds: float) -> void:
+		_text = text
+		_left = seconds
+		_age = 0.0
+
+	func _process(dt: float) -> void:
+		_left -= dt
+		_age += dt
+		_ghost.x = maxf(car.rider_hp, _ghost.x - dt * 45.0)
+		_ghost.y = maxf(car.car_hp, _ghost.y - dt * 45.0)
+		queue_redraw()
+
+	func _draw() -> void:
+		var w := size.x
+		var h := size.y
+		# Own status, bottom left.
+		var r := Rect2(20, h - 112, 300, 92)
+		draw_rect(r, INK)
+		draw_rect(Rect2(r.position, Vector2(5, r.size.y)), car.color)
+		_bar(Rect2(92, h - 98, 214, 20), "RIDER", car.rider_hp, _ghost.x, Color(0.95, 0.27, 0.3))
+		_bar(Rect2(92, h - 68, 214, 20), "CAR", car.car_hp, _ghost.y, Color(0.3, 0.72, 0.95))
+		var state := "%2d m/s" % roundi(car.vel.length())
+		if car.alive() and car.wrecked():
+			state = "WRECKED - AIM YOUR LANCE!"
+		elif not car.alive():
+			state = "UNSEATED"
+		_label(Vector2(36, h - 28), state, 16, Color(1, 0.85, 0.45))
+
+		# Scores and clock, top centre.
+		var n := game.cars.size()
+		var chip := minf(118.0, (w - 100.0) / (n + 1))
+		var x := w / 2.0 - chip * n / 2.0
+		for i in n:
+			var c := game.cars[i]
+			var box := Rect2(x + i * chip + 2, 12, chip - 4, 42)
+			draw_rect(box, INK)
+			draw_rect(Rect2(box.position, Vector2(box.size.x, 4)), c.color if c.alive() else Color(0.35, 0.35, 0.4))
+			_label(box.position + Vector2(8, 22), c.display_name, 14, Color.WHITE if c.alive() else Color(0.55, 0.55, 0.6))
+			for k in JoustMatch.WINS_NEEDED:
+				var at := box.position + Vector2(13 + k * 14, 32)
+				draw_circle(at, 4.5, Color(1, 0.8, 0.3) if k < game.scores[i] else Color(1, 1, 1, 0.18))
+		_centered(Vector2(w / 2, 76), str(ceili(game.clock)), 20, Color.WHITE if game.clock > 10.0 else Color(1, 0.4, 0.3))
+
+		# Bars above opponents.
+		for c in game.cars:
+			if c == car or not c.alive():
+				continue
+			var p3 := Vector3(c.pos.x, 3.0, c.pos.y)
+			if cam.is_position_behind(p3):
+				continue
+			var p := cam.unproject_position(p3)
+			_centered(p - Vector2(0, 8), c.display_name, 13, c.color.lightened(0.45))
+			draw_rect(Rect2(p.x - 33, p.y - 3, 66, 15), INK)
+			draw_rect(Rect2(p.x - 31, p.y - 1, 62 * c.rider_hp / 100.0, 6), Color(0.95, 0.27, 0.3))
+			draw_rect(Rect2(p.x - 31, p.y + 6, 62 * c.car_hp / 100.0, 4), Color(0.3, 0.72, 0.95))
+
+		if _left > 0.0:
+			var pop := 1.0 + 0.5 * maxf(0.0, 1.0 - _age * 6.0)
+			var fs := 76.0 if _text.length() < 8 else 44.0
+			var width := _font.get_string_size(_text, HORIZONTAL_ALIGNMENT_LEFT, -1, int(fs)).x
+			fs *= minf(1.0, (w - 40.0) / width)
+			_centered(Vector2(w / 2, h * 0.33), _text, int(fs * pop), Color(1, 0.87, 0.4))
+
+	func _bar(rect: Rect2, title: String, value: float, ghost: float, color: Color) -> void:
+		_label(Vector2(36, rect.end.y - 4), title, 14, Color.WHITE)
+		draw_rect(rect, Color(1, 1, 1, 0.12))
+		draw_rect(Rect2(rect.position, Vector2(rect.size.x * ghost / 100.0, rect.size.y)), Color(1, 1, 1, 0.6))
+		draw_rect(Rect2(rect.position, Vector2(rect.size.x * value / 100.0, rect.size.y)), color)
+		_label(Vector2(rect.position.x + 6, rect.end.y - 4), str(ceili(value)), 14, Color.WHITE)
+
+	func _label(at: Vector2, text: String, fs: int, color: Color) -> void:
+		draw_string_outline(_font, at, text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, maxi(4, fs / 6), Color(0.05, 0.03, 0.08))
+		draw_string(_font, at, text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, color)
+
+	func _centered(at: Vector2, text: String, fs: int, color: Color) -> void:
+		var tw := _font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
+		_label(at - Vector2(tw / 2, 0), text, fs, color)

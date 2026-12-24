@@ -1,0 +1,323 @@
+class_name JoustMatch
+extends Node3D
+## Runs the simulation and the rounds. Call step() directly to run it without
+## a display (see tests/).
+
+signal message(text: String, seconds: float)
+signal shake(pos: Vector2, amount: float)
+signal match_finished(winner: Car)
+
+enum Phase { COUNTDOWN, FIGHT, ROUND_END, MATCH_END }
+
+const WINS_NEEDED := 3
+const ROUND_TIME := 99.0
+
+var cars: Array[Car] = []
+var scores: Array[int] = []
+var phase := Phase.COUNTDOWN
+var timer := 0.0
+var clock := ROUND_TIME
+var round_no := 0
+var endless := false         ## Menu backdrop: never declare a match winner.
+var sfx: Sfx
+var _hitstop := 0.0
+var _toughness := 1.0
+var _count := 0
+var _stalemate := 0.0
+
+
+func add_car(car: Car, driver: RefCounted) -> void:
+	car.driver = driver
+	cars.append(car)
+	scores.append(0)
+	add_child(car)
+
+
+func start_round() -> void:
+	round_no += 1
+	_toughness = Rules.MELEE_TOUGHNESS if cars.size() > 2 else 1.0
+	var n := cars.size()
+	for i in n:
+		var a := PI + TAU * i / n
+		var p := Vector2(cos(a) * 22.0, sin(a) * 14.0)
+		cars[i].reset(p, (-p).angle())
+		if cars[i].driver is PlayerDriver:
+			(cars[i].driver as PlayerDriver).reset()
+	phase = Phase.COUNTDOWN
+	timer = 3.0
+	_count = 4
+	clock = ROUND_TIME
+	_stalemate = 0.0
+	_hitstop = 0.0
+
+
+func _physics_process(dt: float) -> void:
+	if not cars.is_empty():
+		step(dt)
+
+
+func step(dt: float) -> void:
+	if _hitstop > 0.0:
+		_hitstop -= dt
+		return
+	match phase:
+		Phase.COUNTDOWN:
+			timer -= dt
+			var c := ceili(timer)
+			if c < _count and c > 0:
+				_count = c
+				message.emit(str(c), 0.9)
+				_play("tick")
+			if timer <= 0.0:
+				phase = Phase.FIGHT
+				message.emit("JOUST!", 1.0)
+				_play("horn")
+		Phase.FIGHT:
+			clock = maxf(0.0, clock - dt)
+		Phase.ROUND_END:
+			timer -= dt
+			if timer <= 0.0:
+				start_round()
+
+	for car in cars:
+		if car.alive():
+			car.driver.think(car, cars, dt)
+		if phase == Phase.COUNTDOWN or not car.alive():
+			car.throttle = 0.0
+			car.steer = 0.0
+		car.integrate(dt)
+		_walls(car)
+	_lances()
+	for i in cars.size():
+		for j in range(i + 1, cars.size()):
+			_bump(cars[i], cars[j])
+	for car in cars:
+		car.sync_visuals(dt)
+	if phase == Phase.FIGHT:
+		_check_round(dt)
+
+
+func _walls(car: Car) -> void:
+	for n in Arena.NORMALS:
+		var depth := car.pos.dot(n) + Rules.CAR_RADIUS - Arena.wall_distance(n)
+		if depth > 0.0:
+			car.pos -= n * depth
+			var into := car.vel.dot(n)
+			if into > 0.0:
+				car.vel -= n * into * (1.0 + Rules.WALL_BOUNCE)
+				if into > 3.0:
+					_play("thud", car.pos, into / 25.0)
+					car.jolt(n, into)
+
+
+## All strikes in a tick are measured before any is applied, so when two lances
+## land together both of them count.
+func _lances() -> void:
+	var strikes: Array[Dictionary] = []
+	for a in cars:
+		a.lance_blocked = false
+		if not a.alive():
+			continue
+		var dir := a.lance_dir()
+		for b in cars:
+			if b == a or not b.alive():
+				continue
+			var along := (b.pos - a.pos).dot(dir)
+			var offset := (b.pos - a.pos).cross(dir)
+			var head := clampf(along, Rules.LANCE_LENGTH - Rules.LANCE_HEAD, Rules.LANCE_LENGTH)
+			var touching := Vector2(along - head, offset).length() < Rules.CAR_RADIUS
+			var closing := Rules.closing_speed(a.vel, b.vel, dir)
+			if touching and closing > Rules.STRIKE_MIN_SPEED and a.lance_cooldown <= 0.0 and phase == Phase.FIGHT:
+				strikes.append({"a": a, "b": b, "dir": dir, "closing": closing, "offset": offset, "wreck": a.wrecked()})
+				break
+			var shaft := clampf(along, 0.0, Rules.LANCE_LENGTH)
+			if Vector2(along - shaft, offset).length() < Rules.CAR_RADIUS * 0.8:
+				a.lance_blocked = true
+	for s in strikes:
+		_apply_strike(s.a, s.b, s.dir, s.closing, s.offset, s.wreck)
+
+
+func _apply_strike(a: Car, b: Car, dir: Vector2, closing: float, offset: float, from_wreck: bool) -> void:
+	var dmg := Rules.strike_damage(closing, offset)
+	dmg.car /= _toughness
+	if from_wreck:
+		dmg.rider *= Rules.WRECK_LANCE_DAMAGE
+		dmg.car *= Rules.WRECK_LANCE_DAMAGE
+	var was_alive := b.alive()
+	var was_wrecked := b.wrecked()
+	b.hurt_rider(dmg.rider)
+	b.hurt_car(dmg.car)
+	a.lance_cooldown = Rules.STRIKE_COOLDOWN
+	a.since_contact = 0.0
+	b.since_contact = 0.0
+	a.vel -= dir * closing * Rules.STRIKE_KICK
+	b.vel += dir * closing * Rules.STRIKE_KICK
+	b.yaw_vel += clampf(offset * closing * 0.25, -6.0, 6.0)
+	b.jolt(dir, closing)
+
+	var at := b.pos - dir * 0.6
+	var power := clampf(closing / 28.0, 0.15, 1.0)
+	var clean: bool = dmg.clean
+	_hitstop = maxf(_hitstop, power * (0.11 if clean else 0.05))
+	shake.emit(at, power * (1.0 if clean else 0.6))
+	_play("clang", at, power)
+	if clean:
+		_play("crunch", at, power)
+	_sparks(at, Car.LANCE_HEIGHT, int(12 + 40 * power))
+	var label := "%d" % roundi(dmg.rider if clean else dmg.car)
+	if from_wreck:
+		label = "IMPALED! " + label
+	elif clean:
+		label = "CLEAN HIT! " + label
+	else:
+		label += " glance"
+	_popup(at, label, a.color.lightened(0.55), 1.0 + power * 0.5)
+	_after_damage(b, was_alive, was_wrecked, dir, closing)
+
+
+func _bump(a: Car, b: Car) -> void:
+	var d := b.pos - a.pos
+	var dist := d.length()
+	if dist >= Rules.CAR_RADIUS * 2.0:
+		return
+	var n := d / dist if dist > 0.001 else Vector2.RIGHT
+	var fix := n * (Rules.CAR_RADIUS * 2.0 - dist) * 0.5
+	a.pos -= fix
+	b.pos += fix
+	var closing := (a.vel - b.vel).dot(n)
+	if closing <= 0.0:
+		return
+	var dmg := Rules.ram_damage(a.vel, b.vel, n) / _toughness
+	var impulse := n * closing * (1.0 + Rules.CAR_BOUNCE) * 0.5
+	var spin := (a.vel - b.vel).cross(n) * 0.12
+	a.vel -= impulse
+	b.vel += impulse
+	a.yaw_vel -= spin
+	b.yaw_vel -= spin
+	a.since_contact = 0.0
+	b.since_contact = 0.0
+	if closing < 1.5:
+		return
+	var at := (a.pos + b.pos) * 0.5
+	var power := clampf(closing / 28.0, 0.05, 1.0)
+	a.jolt(-n, closing)
+	b.jolt(n, closing)
+	_play("thud", at, power)
+	if dmg == Vector2.ZERO or phase != Phase.FIGHT:
+		return
+	_play("crunch", at, power * 0.8)
+	shake.emit(at, power * 0.8)
+	_hitstop = maxf(_hitstop, power * 0.06)
+	_sparks(at, 0.5, int(8 + 20 * power))
+	for pair: Array in [[a, dmg.x, -n], [b, dmg.y, n]]:
+		var car: Car = pair[0]
+		var amount: float = pair[1]
+		var was_alive := car.alive()
+		var was_wrecked := car.wrecked()
+		if was_alive:
+			car.hurt_car(amount, true)
+			if amount >= 3.0:
+				_popup(car.pos, "%d ram" % roundi(amount), Color(1, 0.5, 0.3), 0.9)
+			_after_damage(car, was_alive, was_wrecked, pair[2], closing)
+
+
+func _after_damage(car: Car, was_alive: bool, was_wrecked: bool, dir: Vector2, speed: float) -> void:
+	if was_alive and not car.alive():
+		car.unseat(dir, speed)
+		_popup(car.pos, "UNSEATED!", Color(1, 0.3, 0.3), 1.8)
+		_play("cheer")
+	elif car.wrecked() and not was_wrecked:
+		_popup(car.pos, "WRECKED!", Color(1, 0.55, 0.1), 1.6)
+		_play("wreck", car.pos, 1.0)
+
+
+func _check_round(dt: float) -> void:
+	var standing: Array[Car] = []
+	var frozen := true
+	for c in cars:
+		if c.alive():
+			standing.append(c)
+			if not c.wrecked() or c.vel.length() > 0.3:
+				frozen = false
+	if standing.size() <= 1:
+		_end_round(standing[0] if standing.size() == 1 else null, "")
+		return
+	# Nobody can drive any more, so no lance can land: the judges decide.
+	_stalemate = _stalemate + dt if frozen else 0.0
+	if _stalemate > 1.5 or clock <= 0.0:
+		standing.sort_custom(func(x: Car, y: Car) -> bool: return x.rider_hp > y.rider_hp)
+		var tie := standing[0].rider_hp - standing[1].rider_hp < 0.5
+		_end_round(null if tie else standing[0], "TIME! " if clock <= 0.0 else "ALL WRECKED! ")
+
+
+func _end_round(winner: Car, prefix: String) -> void:
+	phase = Phase.ROUND_END
+	timer = 3.5
+	if winner == null:
+		message.emit(prefix + "DRAW", 3.0)
+		return
+	var i := cars.find(winner)
+	var plural := "" if winner.display_name == "YOU" else "S"
+	scores[i] += 1
+	_play("cheer")
+	if scores[i] >= WINS_NEEDED and not endless:
+		phase = Phase.MATCH_END
+		message.emit(prefix + "%s WIN%s THE MATCH" % [winner.display_name, plural], 9999.0)
+		match_finished.emit(winner)
+	else:
+		message.emit(prefix + "%s TAKE%s THE ROUND" % [winner.display_name, plural], 3.0)
+
+
+# --- Effects ------------------------------------------------------------------
+
+func _play(sound: String, at := Vector2.INF, power := 1.0) -> void:
+	if sfx:
+		sfx.play(sound, at, power)
+
+
+func _popup(at: Vector2, text: String, color: Color, size: float) -> void:
+	if not is_inside_tree():
+		return
+	var l := Label3D.new()
+	l.text = text
+	l.modulate = color
+	l.outline_modulate = Color(0.05, 0.03, 0.08)
+	l.outline_size = 18
+	l.font_size = 72
+	l.pixel_size = 0.0065 * size
+	l.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	l.no_depth_test = true
+	l.position = Vector3(at.x + randf_range(-0.6, 0.6), 2.6 + randf() * 0.8, at.y)
+	add_child(l)
+	var t := l.create_tween()
+	t.tween_property(l, "position:y", l.position.y + 2.0, 1.2).set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_CUBIC)
+	t.parallel().tween_property(l, "modulate:a", 0.0, 0.4).set_delay(0.8)
+	t.parallel().tween_property(l, "outline_modulate:a", 0.0, 0.4).set_delay(0.8)
+	t.tween_callback(l.queue_free)
+
+
+func _sparks(at: Vector2, height: float, amount: int) -> void:
+	if not is_inside_tree():
+		return
+	var p := CPUParticles3D.new()
+	p.one_shot = true
+	p.explosiveness = 1.0
+	p.amount = amount
+	p.lifetime = 0.6
+	p.position = Vector3(at.x, height, at.y)
+	p.direction = Vector3.UP
+	p.spread = 85
+	p.initial_velocity_min = 3.0
+	p.initial_velocity_max = 11.0
+	p.gravity = Vector3(0, -18, 0)
+	p.scale_amount_min = 0.5
+	var m := BoxMesh.new()
+	m.size = Vector3.ONE * 0.09
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.albedo_color = Color(1, 0.8, 0.35)
+	m.material = mat
+	p.mesh = m
+	add_child(p)
+	p.emitting = true
+	p.finished.connect(p.queue_free)
