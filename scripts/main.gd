@@ -16,6 +16,14 @@ var _menu: Control
 var _pause: Control
 var _pause_title: Label
 var _resume: Button
+var _again: Button
+var _menu_button: Button
+var _status: Label
+var _pause_touch: Button
+var _portal: Portal
+var _net: NetSession
+var _link: WebRTCLink
+var _was_captured := false
 
 
 func _ready() -> void:
@@ -34,19 +42,84 @@ func _ready() -> void:
 	ui.add_child(_menu)
 	_pause = _build_pause()
 	ui.add_child(_pause)
-	show_menu()
+	_status = _text("", 26, Color(1, 0.87, 0.4))
+	_status.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_status.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_status.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	ui.add_child(_status)
+	_pause_touch = _button("pause_touch", "II", func() -> void: _set_paused(true))
+	_pause_touch.custom_minimum_size = Vector2(52, 44)
+	_pause_touch.focus_mode = Control.FOCUS_NONE
+	_pause_touch.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT, Control.PRESET_MODE_MINSIZE, 12)
+	ui.add_child(_pause_touch)
+	if Portal.wanted():
+		_open_portal()
+	else:
+		show_menu()
+
+
+# --- Online -------------------------------------------------------------------
+
+func _open_portal() -> void:
+	start("attract")
+	_menu.visible = false
+	_status.text = "Connecting..."
+	_portal = Portal.new()
+	_portal.received.connect(_on_portal)
+	_portal.open()
+
+
+func _on_portal(m: Dictionary) -> void:
+	match m.type:
+		"init":
+			if m.get("me") is String and m.get("host") is String and m.get("players") is Array:
+				_join_online(m)
+		"signal":
+			if _link and m.get("from") is String and m.get("data") is Dictionary:
+				_link.signal_in(m.from, m.data)
+		"roster":
+			if _net and m.get("ids") is Array:
+				_net.set_roster(m.ids)
+
+
+## Also called again if the host changes, which starts the match afresh.
+func _join_online(m: Dictionary) -> void:
+	if _net:
+		_link.close()
+		_net.queue_free()
+		start("attract")
+		_menu.visible = false
+	var hosting: bool = m.me == m.host
+	_link = WebRTCLink.new("" if hosting else m.host)
+	_link.signal_out.connect(func(to: String, data: Dictionary) -> void:
+		_portal.post({"type": "signal", "to": to, "data": data}))
+	_net = NetSession.new()
+	_net.status.connect(func(text: String) -> void: _status.text = text)
+	_net.ready_to_play.connect(_start_online)
+	_net.setup(_link, m.me, m.host, m.players, clampi(int(m.get("arena", 0)), 0, ArenaMap.ARENAS.size() - 1), clampi(int(m.get("clutter", 0)), 0, ArenaMap.CLUTTER.size() - 1))
+	add_child(_net)
+	_net.begin()
+	_link.call_host()
+
+
+func _start_online(info: Dictionary) -> void:
+	_clear()
+	_mode = "online"
+	_build_match(info.arena, info.clutter)
+	for i in info.names.size():
+		var mine: bool = i == info.me
+		game.add_car(Car.new(info.names[i], COLORS[i % COLORS.size()], mine), PlayerDriver.new(0, true) if mine else null)
+	game.sfx = sfx
+	_add_view(game.cars[info.me])
+	_menu.visible = false
+	_pause.visible = false
+	_net.attach(game)
 
 
 func start(mode: String) -> void:
 	_clear()
 	_mode = mode
-	var map := ArenaMap.new(Settings.arena, Settings.clutter)
-	arena = Arena.new(map)
-	add_child(arena)
-	game = JoustMatch.new(map)
-	game.obstacles_changed.connect(arena.show_obstacles)
-	game.process_mode = Node.PROCESS_MODE_PAUSABLE
-	add_child(game)
+	_build_match(Settings.arena, Settings.clutter)
 	var humans := 0
 	var total := 4
 	match mode:
@@ -67,18 +140,32 @@ func start(mode: String) -> void:
 	game.endless = humans == 0
 	if humans > 0:
 		game.sfx = sfx
-	game.shake.connect(func(_at: Vector2, amount: float) -> void: arena.cheer(amount * 0.6))
-	game.match_finished.connect(_on_finished)
 	game.start_round()
 	for i in maxi(1, humans):
-		var v := PlayerView.new()
-		_views.add_child(v)
-		v.setup(game, game.cars[i] if humans > 0 else null, get_world_3d())
-		if humans > 0:
-			(game.cars[i].driver as PlayerDriver).view = v
+		_add_view(game.cars[i] if humans > 0 else null)
 	_menu.visible = humans == 0
 	_pause.visible = false
 	get_tree().paused = false
+
+
+func _build_match(which: int, clutter: int) -> void:
+	var map := ArenaMap.new(which, clutter)
+	arena = Arena.new(map)
+	add_child(arena)
+	game = JoustMatch.new(map)
+	game.process_mode = Node.PROCESS_MODE_PAUSABLE
+	game.obstacles_changed.connect(arena.show_obstacles)
+	game.shake.connect(func(_at: Vector2, amount: float) -> void: arena.cheer(amount * 0.6))
+	game.match_finished.connect(_on_finished)
+	add_child(game)
+
+
+func _add_view(car: Car) -> void:
+	var v := PlayerView.new()
+	_views.add_child(v)
+	v.setup(game, car, get_world_3d())
+	if car:
+		(car.driver as PlayerDriver).view = v
 
 
 func show_menu() -> void:
@@ -102,9 +189,15 @@ func _clear() -> void:
 
 func _process(_dt: float) -> void:
 	var playing := _mode != "attract" and not _pause.visible
-	var want := Input.MOUSE_MODE_CAPTURED if playing else Input.MOUSE_MODE_VISIBLE
-	if Input.mouse_mode != want:
-		Input.mouse_mode = want
+	_pause_touch.visible = playing and DisplayServer.is_touchscreen_available()
+	var captured := Input.mouse_mode == Input.MOUSE_MODE_CAPTURED
+	if not playing and captured:
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	elif playing and not captured and not OS.has_feature("web"):
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	elif playing and _was_captured and not captured:
+		_set_paused(true)  # Browsers use Esc to let go of the mouse.
+	_was_captured = captured
 	for v: PlayerView in _views.get_children():
 		v.look_enabled = playing
 	for i in 2:
@@ -116,19 +209,29 @@ func _process(_dt: float) -> void:
 		sfx.engine(i, speed)
 
 
+## Browsers only hand over the mouse in response to a click.
+func _input(event: InputEvent) -> void:
+	if OS.has_feature("web") and event is InputEventMouseButton and event.pressed and event.device != InputEvent.DEVICE_ID_EMULATION:
+		if _mode != "attract" and not _pause.visible:
+			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+
 func _unhandled_input(event: InputEvent) -> void:
 	if _mode == "attract":
 		return
 	var pad_start: bool = event is InputEventJoypadButton and event.pressed and event.button_index == JOY_BUTTON_START
 	if event.is_action_pressed("ui_cancel") and event is InputEventKey or pad_start:
 		if game.phase != JoustMatch.Phase.MATCH_END:
-			_set_paused(not get_tree().paused)
+			_set_paused(not _pause.visible)
 
 
 func _set_paused(on: bool) -> void:
-	get_tree().paused = on
+	# An online match carries on without you.
+	get_tree().paused = on and _mode != "online"
 	_pause.visible = on
-	_pause_title.text = "PAUSED"
+	_pause_title.text = "OPTIONS" if _mode == "online" else "PAUSED"
+	_again.visible = _mode != "online"
+	_menu_button.visible = _mode != "online"
 	_resume.visible = true
 	if on:
 		_resume.grab_focus()
@@ -136,13 +239,24 @@ func _set_paused(on: bool) -> void:
 
 func _on_finished(_winner: Car) -> void:
 	var finished := game
+	if _mode == "online":
+		if _net.is_host:
+			await get_tree().create_timer(4.0).timeout
+			if game == finished:
+				var scores := {}
+				for i in game.scores.size():
+					scores[_net.players[i].id] = game.scores[i]
+				_portal.post({"type": "result", "scores": scores})
+		return
 	await get_tree().create_timer(2.5).timeout
 	if game != finished:
 		return
 	_pause_title.text = "GOOD JOUST"
 	_resume.visible = false
+	_again.visible = true
+	_menu_button.visible = true
 	_pause.visible = true
-	_pause.find_child("again", true, false).grab_focus()
+	_again.grab_focus()
 
 
 # --- UI -----------------------------------------------------------------------
@@ -167,9 +281,10 @@ func _build_menu() -> Control:
 	row.add_child(_choice("clutter", "Obstacles", ArenaMap.CLUTTER))
 	box.add_child(row)
 	box.add_child(_look_sliders())
-	box.add_child(_button("quit", "Quit", get_tree().quit))
+	if not OS.has_feature("web"):
+		box.add_child(_button("quit", "Quit", get_tree().quit))
 	box.add_child(_gap(10))
-	box.add_child(_text("Solo / Player 1:  WASD drive,  mouse looks and aims lance\nPlayer 2:  arrows drive,  , and . aim lance\nGamepad:  left stick drive,  right stick looks and aims lance\nEsc pauses", 16, Color(0.8, 0.78, 0.92)))
+	box.add_child(_text("Solo / Player 1:  WASD drive,  mouse looks and aims lance\nPlayer 2:  arrows drive,  , and . aim lance\nGamepad:  left stick drive,  right stick looks and aims lance\nTouch:  left thumb drives,  right thumb looks\nEsc pauses", 16, Color(0.8, 0.78, 0.92)))
 	return root
 
 
@@ -181,8 +296,10 @@ func _build_pause() -> Control:
 	_resume = _button("resume", "Resume", func() -> void: _set_paused(false))
 	box.add_child(_resume)
 	box.add_child(_look_sliders())
-	box.add_child(_button("again", "Restart match", func() -> void: start(_mode)))
-	box.add_child(_button("menu", "Main menu", show_menu))
+	_again = _button("again", "Restart match", func() -> void: start(_mode))
+	box.add_child(_again)
+	_menu_button = _button("menu", "Main menu", show_menu)
+	box.add_child(_menu_button)
 	return root
 
 

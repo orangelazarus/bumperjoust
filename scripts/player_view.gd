@@ -6,6 +6,8 @@ extends SubViewportContainer
 const BACK := 9.0
 const HEIGHT := 6.8
 const MOUSE_SENSITIVITY := 0.0025 ## Radians per pixel, at 100%.
+const TOUCH_SENSITIVITY := 0.007 ## Radians per pixel dragged, at 100%.
+const THUMB_REACH := 80.0    ## Pixels from centre to full speed.
 const STICK_SPEED := 3.5     ## Radians per second with the stick fully over, at 100%.
 
 var car: Car
@@ -17,6 +19,9 @@ var _yaw := 0.0
 var _height := HEIGHT
 var _shake := 0.0
 var _orbit := 0.0
+var thumb := -1              ## Finger on the drive stick, or -1.
+var thumb_from := Vector2.ZERO
+var thumb_at := Vector2.ZERO
 
 
 func setup(p_game: JoustMatch, p_car: Car, world: World3D) -> void:
@@ -99,7 +104,33 @@ func look_angle() -> float:
 	return _yaw
 
 
+## Left half of the screen drives, right half looks.
+func _touch(event: InputEvent, driver: PlayerDriver) -> void:
+	if event is InputEventScreenTouch:
+		var t := event as InputEventScreenTouch
+		if t.pressed and thumb < 0 and t.position.x < size.x * 0.5:
+			thumb = t.index
+			thumb_from = t.position
+			thumb_at = t.position
+		elif not t.pressed and t.index == thumb:
+			thumb = -1
+			driver.touch = Vector2.ZERO
+	elif event is InputEventScreenDrag:
+		var d := event as InputEventScreenDrag
+		driver.aim_mode = PlayerDriver.Aim.LOOK
+		if d.index == thumb:
+			thumb_at = d.position
+			driver.touch = ((thumb_at - thumb_from) / THUMB_REACH).limit_length(1.0)
+		else:
+			_yaw = wrapf(_yaw + d.relative.x * TOUCH_SENSITIVITY * Settings.mouse_look, -PI, PI)
+			_height = clampf(_height + d.relative.y * 0.03, 3.5, 11.0)
+
+
 func _input(event: InputEvent) -> void:
+	if car and look_enabled and car.driver is PlayerDriver and (car.driver as PlayerDriver).index == 0:
+		_touch(event, car.driver as PlayerDriver)
+	if event.device == InputEvent.DEVICE_ID_EMULATION:
+		return  # A finger pretending to be a mouse.
 	if not look_enabled or not event is InputEventMouseMotion or car == null:
 		return
 	var driver := car.driver as PlayerDriver
@@ -203,6 +234,9 @@ class Hud extends Control:
 			draw_rect(Rect2(p.x - 31, p.y - 1, 62 * c.rider_hp / 100.0, 6), Color(0.95, 0.27, 0.3))
 			draw_rect(Rect2(p.x - 31, p.y + 6, 62 * c.car_hp / 100.0, 4), Color(0.3, 0.72, 0.95))
 
+		if view.thumb >= 0:
+			draw_circle(view.thumb_from, THUMB_REACH, Color(1, 1, 1, 0.10))
+			draw_circle(view.thumb_from + (view.thumb_at - view.thumb_from).limit_length(THUMB_REACH), 30, Color(1, 1, 1, 0.35))
 		if game.ping_ms >= 0:
 			_label(Vector2(w - 84, 30), "%d ms" % game.ping_ms, 14, Color(0.8, 0.8, 0.9))
 
