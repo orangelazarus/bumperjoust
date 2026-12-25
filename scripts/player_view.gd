@@ -8,6 +8,7 @@ const HEIGHT := 6.8
 const MOUSE_SENSITIVITY := 0.0025 ## Radians per pixel, at 100%.
 const TOUCH_SENSITIVITY := 0.007 ## Radians per pixel dragged, at 100%.
 const THUMB_REACH := 80.0    ## Pixels from centre to full speed.
+const PITCH_SHARE := 0.6    ## Up and down is slower than round and round.
 const STICK_SPEED := 3.5     ## Radians per second with the stick fully over, at 100%.
 
 var car: Car
@@ -16,12 +17,15 @@ var _cam: Camera3D
 var _hud: Hud
 var look_enabled := false    ## Off while a menu is open.
 var _yaw := 0.0
-var _height := HEIGHT
+var _pitch := 0.0           ## The lance's tilt; the camera follows it.
+var _floor := 0.0           ## Height of the car, smoothed.
 var _shake := 0.0
 var _orbit := 0.0
 var thumb := -1              ## Finger on the drive stick, or -1.
 var thumb_from := Vector2.ZERO
 var thumb_at := Vector2.ZERO
+var _tap_at := 0
+var _tap_moved := 0.0
 
 
 func setup(p_game: JoustMatch, p_car: Car, world: World3D) -> void:
@@ -77,6 +81,7 @@ func _place(dt: float) -> void:
 		var rate := 4.0
 		if game.phase == JoustMatch.Phase.COUNTDOWN and game.timer > 2.9:
 			_yaw = want
+			_pitch = 0.0
 		if car.wrecked():
 			# Stuck: swing round to keep the nearest threat on screen.
 			rate = 2.0
@@ -89,11 +94,14 @@ func _place(dt: float) -> void:
 		if driver == null or driver.aim_mode != PlayerDriver.Aim.LOOK:
 			# Nobody is steering the camera, so follow the car.
 			_yaw = lerp_angle(_yaw, want, 1.0 - exp(-rate * dt))
-			_height = lerpf(_height, HEIGHT, 1.0 - exp(-rate * dt))
+			_pitch = lerpf(_pitch, car.lance_pitch * 0.6, 1.0 - exp(-rate * dt))
 		var d := Vector2.from_angle(_yaw)
 		var p := game.map.clamp_inside(car.shown_pos() - d * BACK, -4.0)
-		_cam.position = Vector3(p.x, _height, p.y)
-		_cam.look_at(Vector3(car.shown_pos().x + d.x * 4.5, 0.8, car.shown_pos().y + d.y * 4.5))
+		_floor = lerpf(_floor, car.shown_y(), 1.0 - exp(-9.0 * dt))
+		# Aiming down lifts the camera to look over the car; aiming up lowers it.
+		var up := clampf(HEIGHT - _pitch * 6.0, 3.6, 12.5) + _floor
+		_cam.position = Vector3(p.x, maxf(up, game.map.ground(p) + 1.2), p.y)
+		_cam.look_at(Vector3(car.shown_pos().x + d.x * 4.5, _floor + 0.8 + maxf(0.0, _pitch) * 5.0, car.shown_pos().y + d.y * 4.5))
 	var s := _shake * _shake * 0.5
 	_cam.h_offset = randf_range(-s, s)
 	_cam.v_offset = randf_range(-s, s)
@@ -104,7 +112,15 @@ func look_angle() -> float:
 	return _yaw
 
 
-## Left half of the screen drives, right half looks.
+func look_pitch() -> float:
+	return _pitch
+
+
+func _tilt(amount: float) -> void:
+	_pitch = clampf(_pitch + amount, Rules.PITCH_DOWN, Rules.PITCH_UP)
+
+
+## Left half of the screen drives, right half looks. A quick tap there jumps.
 func _touch(event: InputEvent, driver: PlayerDriver) -> void:
 	if event is InputEventScreenTouch:
 		var t := event as InputEventScreenTouch
@@ -112,9 +128,14 @@ func _touch(event: InputEvent, driver: PlayerDriver) -> void:
 			thumb = t.index
 			thumb_from = t.position
 			thumb_at = t.position
-		elif not t.pressed and t.index == thumb:
+		elif t.pressed:
+			_tap_at = Time.get_ticks_msec()
+			_tap_moved = 0.0
+		elif t.index == thumb:
 			thumb = -1
 			driver.touch = Vector2.ZERO
+		elif Time.get_ticks_msec() - _tap_at < 250 and _tap_moved < 14.0:
+			driver.tapped = true
 	elif event is InputEventScreenDrag:
 		var d := event as InputEventScreenDrag
 		driver.aim_mode = PlayerDriver.Aim.LOOK
@@ -123,7 +144,8 @@ func _touch(event: InputEvent, driver: PlayerDriver) -> void:
 			driver.touch = ((thumb_at - thumb_from) / THUMB_REACH).limit_length(1.0)
 		else:
 			_yaw = wrapf(_yaw + d.relative.x * TOUCH_SENSITIVITY * Settings.mouse_look, -PI, PI)
-			_height = clampf(_height + d.relative.y * 0.03, 3.5, 11.0)
+			_tilt(-d.relative.y * TOUCH_SENSITIVITY * PITCH_SHARE * Settings.mouse_look)
+			_tap_moved += d.relative.length()
 
 
 func _input(event: InputEvent) -> void:
@@ -142,7 +164,7 @@ func _input(event: InputEvent) -> void:
 			return
 		driver.aim_mode = PlayerDriver.Aim.LOOK
 	_yaw = wrapf(_yaw + motion.x * MOUSE_SENSITIVITY, -PI, PI)
-	_height = clampf(_height + motion.y * 0.012, 3.5, 11.0)
+	_tilt(-motion.y * MOUSE_SENSITIVITY * PITCH_SHARE)
 
 
 func _stick_look(dt: float) -> void:
@@ -156,7 +178,7 @@ func _stick_look(dt: float) -> void:
 	# Squared, so small pushes give fine aim.
 	var push := stick * stick.length() * Settings.stick_look * dt
 	_yaw = wrapf(_yaw + push.x * STICK_SPEED, -PI, PI)
-	_height = clampf(_height + push.y * 7.0, 3.5, 11.0)
+	_tilt(-push.y * STICK_SPEED * 0.4)
 
 
 class Hud extends Control:
@@ -193,9 +215,14 @@ class Hud extends Control:
 		var w := size.x
 		var h := size.y
 		# Own status, bottom left.
-		var r := Rect2(20, h - 112, 300, 92)
+		var r := Rect2(20, h - 138, 300, 118)
 		draw_rect(r, INK)
 		draw_rect(Rect2(r.position, Vector2(5, r.size.y)), car.color)
+		_label(Vector2(36, h - 106), "JUMP", 14, Color.WHITE)
+		for k in Rules.JUMP_MAX:
+			var tip := Vector2(102 + k * 26, h - 124)
+			var has := k < car.jumps
+			draw_colored_polygon(PackedVector2Array([tip, tip + Vector2(10, 18), tip + Vector2(-10, 18)]), Color(0.5, 1.0, 0.6) if has else Color(1, 1, 1, 0.15))
 		_bar(Rect2(92, h - 98, 214, 20), "RIDER", car.rider_hp, _ghost.x, Color(0.95, 0.27, 0.3))
 		_bar(Rect2(92, h - 68, 214, 20), "CAR", car.car_hp, _ghost.y, Color(0.3, 0.72, 0.95))
 		var state := "%2d m/s" % roundi(car.vel.length())
@@ -224,7 +251,7 @@ class Hud extends Control:
 		for c in game.cars:
 			if c == car or not c.alive():
 				continue
-			var p3 := Vector3(c.shown_pos().x, 3.0, c.shown_pos().y)
+			var p3 := Vector3(c.shown_pos().x, 3.0 + c.shown_y(), c.shown_pos().y)
 			var p := Vector2(-1, -1) if cam.is_position_behind(p3) else cam.unproject_position(p3)
 			if not Rect2(Vector2.ZERO, size).has_point(p):
 				_pointer(c)

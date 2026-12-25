@@ -6,6 +6,8 @@ var map: ArenaMap
 var _crowd_mat: ShaderMaterial
 var _excite := 0.0
 var _props: Node3D
+var _tokens: Array[Node3D] = []
+var _time := 0.0
 
 
 func _init(p_map: ArenaMap) -> void:
@@ -19,12 +21,18 @@ func cheer(amount: float) -> void:
 func _process(dt: float) -> void:
 	_excite = move_toward(_excite, 0.0, dt * 0.35)
 	_crowd_mat.set_shader_parameter("excite", 0.15 + _excite)
+	_time += dt
+	for i in mini(_tokens.size(), map.pickups.size()):
+		_tokens[i].visible = map.pickups[i].wait <= 0.0
+		_tokens[i].rotation.y = _time * 2.0
+		_tokens[i].position.y = map.ground(map.pickups[i].pos) + 1.0 + sin(_time * 3.0 + i) * 0.15
 
 
 func _ready() -> void:
 	_light()
 	_floor()
 	_walls()
+	_decks()
 	_stands()
 
 
@@ -130,6 +138,43 @@ func _walls() -> void:
 	add_child(mi)
 
 
+func _decks() -> void:
+	var side := Car._mat(Color(0.34, 0.2, 0.42), 0.8)
+	var trim := Car._mat(Color(0.95, 0.7, 0.25), 0.3, 0.6)
+	var tops: Array[StandardMaterial3D] = [Car._mat(Color(0.3, 0.27, 0.46), 0.5), Car._mat(Color(0.45, 0.36, 0.56), 0.5)]
+	var slope := Car._mat(Color(0.52, 0.4, 0.3), 0.7)
+	for s in map.solids:
+		var a := s.rect.position
+		var b := s.rect.end
+		# Heights at the two x ends.
+		var ha := s.height_at(Vector2(a.x, 0))
+		var hb := s.height_at(Vector2(b.x, 0))
+		var p: Array[Vector3] = [Vector3(a.x, ha, a.y), Vector3(b.x, hb, a.y), Vector3(b.x, hb, b.y), Vector3(a.x, ha, b.y)]
+		var top := SurfaceTool.new()
+		top.begin(Mesh.PRIMITIVE_TRIANGLES)
+		_quad(top, p[0], p[1], p[2], p[3])
+		Car._mesh(self, top.commit(), slope if s.uphill != 0.0 else tops[1 if s.high > 4.0 else 0], Vector3.ZERO)
+		var sides := SurfaceTool.new()
+		sides.begin(Mesh.PRIMITIVE_TRIANGLES)
+		for i in 4:
+			var u := p[i]
+			var v := p[(i + 1) % 4]
+			_quad(sides, v, u, Vector3(u.x, 0, u.z), Vector3(v.x, 0, v.z))
+			if u.y + v.y > 0.1:
+				var rail := BoxMesh.new()
+				rail.size = Vector3(u.distance_to(v), 0.09, 0.14)
+				var m := Car._mesh(self, rail, trim, (u + v) * 0.5)
+				m.basis = Basis.looking_at((v - u).normalized()) * Basis(Vector3.UP, PI / 2)
+		Car._mesh(self, sides.commit(), side, Vector3.ZERO)
+
+
+## Corners clockwise seen from the front.
+func _quad(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, d: Vector3) -> void:
+	st.set_normal((d - a).cross(b - a).normalized())
+	for v: Vector3 in [a, b, c, a, c, d]:
+		st.add_vertex(v)
+
+
 func _stands() -> void:
 	var wood := Car._mat(Color(0.17, 0.12, 0.2), 0.9)
 	var seats: Array[Vector3] = []
@@ -219,6 +264,29 @@ func show_obstacles() -> void:
 				Car._mesh(_props, _drum(o.radius * 0.8, 0.9), teal, at + Vector3(0, 0.45, 0))
 				Car._mesh(_props, _drum(o.radius, 0.22), lit, at + Vector3(0, 0.45, 0))
 				Car._mesh(_props, _drum(o.radius * 0.95, 0.15), cream, at + Vector3(0, 0.95, 0))
+
+
+	_tokens.clear()
+	var glow := StandardMaterial3D.new()
+	glow.albedo_color = Color(0.12, 0.75, 0.2)
+	glow.emission_enabled = true
+	glow.emission = Color(0.1, 0.6, 0.15)
+	glow.emission_energy_multiplier = 0.5
+	for k in map.pickups:
+		var t := Node3D.new()
+		_props.add_child(t)
+		t.position = Vector3(k.pos.x, 1.0, k.pos.y)
+		# An arrow pointing up.
+		var head := CylinderMesh.new()
+		head.top_radius = 0.0
+		head.bottom_radius = 0.6
+		head.height = 0.7
+		head.radial_segments = 4
+		Car._mesh(t, head, glow, Vector3(0, 0.4, 0))
+		var stem := BoxMesh.new()
+		stem.size = Vector3(0.36, 0.6, 0.36)
+		Car._mesh(t, stem, glow, Vector3(0, -0.2, 0)).rotation.y = PI / 4
+		_tokens.append(t)
 
 
 func _drum(radius: float, height: float) -> CylinderMesh:

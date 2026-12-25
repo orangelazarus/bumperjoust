@@ -13,6 +13,7 @@ enum Phase { COUNTDOWN, FIGHT, ROUND_END, MATCH_END }
 
 const WINS_NEEDED := 3
 const ROUND_TIME := 99.0
+const LANCE_UP := Rules.LANCE_HEIGHT
 
 var map: ArenaMap
 var rng := RandomNumberGenerator.new()
@@ -100,9 +101,8 @@ func step(dt: float) -> void:
 		if phase == Phase.COUNTDOWN or not car.alive():
 			car.throttle = 0.0
 			car.steer = 0.0
-		car.integrate(dt)
-		_walls(car)
-		_obstacles(car)
+		_move(car, dt)
+	_pickups(dt)
 	_lances()
 	for i in cars.size():
 		for j in range(i + 1, cars.size()):
@@ -120,18 +120,50 @@ func advance(dt: float) -> void:
 		if phase == Phase.COUNTDOWN or not car.alive():
 			car.throttle = 0.0
 			car.steer = 0.0
-		car.integrate(dt)
-		_walls(car)
-		_obstacles(car)
+		_move(car, dt)
 	for i in cars.size():
 		for j in range(i + 1, cars.size()):
 			_bump(cars[i], cars[j])
 
 
+func _move(car: Car, dt: float) -> void:
+	if phase == Phase.COUNTDOWN:
+		car.jump = false
+	var had := car.jumps
+	car.integrate(dt)
+	if car.jumps < had:
+		_play("jump", car.pos, 0.6)
+	_walls(car)
+	_obstacles(car)
+	_solids(car)
+	var landing := car.settle(dt)
+	if landing > 5.0:
+		_play("thud", car.pos, landing / 25.0)
+
+
+## Jump points lying about. The host decides who gets them.
+func _pickups(dt: float) -> void:
+	for k in map.pickups:
+		if k.wait > 0.0:
+			k.wait = maxf(0.0, k.wait - dt)
+			continue
+		if phase != Phase.FIGHT:
+			continue
+		var h := map.ground(k.pos)
+		for car in cars:
+			if car.alive() and car.jumps < Rules.JUMP_MAX and absf(car.y - h) < 1.5 and car.pos.distance_to(k.pos) < Rules.PICKUP_RADIUS:
+				car.jumps += 1
+				k.wait = Rules.PICKUP_RESPAWN
+				_play("pickup", k.pos, 0.6)
+				_popup(_over(car), "+1 JUMP", Color(0.5, 1.0, 0.6), 0.9)
+				break
+
+
 ## Client side of start_round(): the host has chosen the layout.
-func follow_round(number: int, obstacles: Array[ArenaMap.Obstacle]) -> void:
+func follow_round(number: int, obstacles: Array[ArenaMap.Obstacle], pickups: Array[ArenaMap.Pickup]) -> void:
 	round_no = number
 	map.obstacles = obstacles
+	map.pickups = pickups
 	obstacles_changed.emit()
 	for i in cars.size():
 		var p := map.spawn(i, cars.size())
@@ -161,6 +193,8 @@ func _walls(car: Car) -> void:
 
 func _obstacles(car: Car) -> void:
 	for o in map.obstacles:
+		if car.y > o.top() - 0.15:
+			continue  # Jumped clean over it.
 		var d := car.pos - o.pos
 		var reach := o.radius + Rules.CAR_RADIUS
 		if d.length_squared() >= reach * reach:
@@ -183,6 +217,57 @@ func _obstacles(car: Car) -> void:
 			_jolt(car, -out, into)
 
 
+## The sides of decks and ramps.
+func _solids(car: Car) -> void:
+	for s in map.solids:
+		var near := s.nearest(car.pos)
+		var d := car.pos - near
+		if d.length_squared() >= Rules.CAR_RADIUS * Rules.CAR_RADIUS or s.height_at(near) <= car.y + Rules.STEP:
+			continue
+		var out := d.normalized()
+		var depth := Rules.CAR_RADIUS - d.length()
+		if d == Vector2.ZERO:
+			# The middle is inside: leave by the nearest side.
+			var gaps := {
+				Vector2.LEFT: near.x - s.rect.position.x, Vector2.RIGHT: s.rect.end.x - near.x,
+				Vector2.UP: near.y - s.rect.position.y, Vector2.DOWN: s.rect.end.y - near.y,
+			}
+			out = Vector2.LEFT
+			for side: Vector2 in gaps:
+				if gaps[side] < gaps[out]:
+					out = side
+			depth = gaps[out] + Rules.CAR_RADIUS
+		car.pos += out * depth
+		var into := -car.vel.dot(out)
+		if into > 0.0:
+			car.vel += out * into * (1.0 + Rules.WALL_BOUNCE)
+			if into > 3.0:
+				_play("thud", car.pos, into / 25.0)
+				_jolt(car, -out, into)
+
+
+## Where the business end of a's lance touches b: {offset, height}, or empty.
+func _contact(a: Car, b: Car) -> Dictionary:
+	var rel := b.pos - a.pos
+	if rel.length() > Rules.LANCE_LENGTH + Rules.CAR_RADIUS:
+		return {}
+	var from := a.lance_origin()
+	var dir := a.lance_dir3()
+	var touching := false
+	for i in 5:
+		var p := from + dir * (Rules.LANCE_LENGTH - Rules.LANCE_HEAD * i / 4.0)
+		var up := p.y - b.y
+		if up >= 0.0 and up <= Rules.BODY_TOP and Vector2(p.x, p.z).distance_to(b.pos) < Rules.CAR_RADIUS:
+			touching = true
+			if map.lance_obstructed(from, p):
+				return {}
+			break
+	if not touching:
+		return {}
+	var along := rel.dot(a.lance_dir())
+	return {"offset": rel.cross(a.lance_dir()), "height": from.y - b.y + tan(a.lance_pitch) * along}
+
+
 ## All strikes in a tick are measured before any is applied, so when two lances
 ## land together both of them count.
 func _lances() -> void:
@@ -191,31 +276,36 @@ func _lances() -> void:
 		a.lance_blocked = false
 		if not a.alive():
 			continue
-		var dir := a.lance_dir()
+		var flat := a.lance_dir()
+		var dir := a.lance_dir3()
+		var reach := Rules.LANCE_LENGTH * cos(a.lance_pitch)
 		for b in cars:
 			if b == a or not b.alive():
 				continue
-			var along := (b.pos - a.pos).dot(dir)
-			var offset := (b.pos - a.pos).cross(dir)
-			var head := clampf(along, Rules.LANCE_LENGTH - Rules.LANCE_HEAD, Rules.LANCE_LENGTH)
-			var touching := Vector2(along - head, offset).length() < Rules.CAR_RADIUS
-			var closing := Rules.closing_speed(a.vel, b.vel, dir)
-			if touching and map.lance_obstructed(a.pos, a.pos + dir * head):
-				touching = false
-			if not replica and touching and closing > Rules.STRIKE_MIN_SPEED and a.lance_cooldown <= 0.0 and phase == Phase.FIGHT:
-				strikes.append({"a": a, "b": b, "dir": dir, "closing": closing, "offset": offset, "wreck": a.wrecked()})
-				break
-			var shaft := clampf(along, 0.0, Rules.LANCE_LENGTH)
-			if Vector2(along - shaft, offset).length() < Rules.CAR_RADIUS * 0.8:
-				a.lance_blocked = true
-		if map.lance_obstructed(a.pos, a.lance_tip()):
+			if not replica and a.lance_cooldown <= 0.0 and phase == Phase.FIGHT:
+				var closing := Rules.closing_speed(a.vel3(), b.vel3(), dir)
+				if closing > Rules.STRIKE_MIN_SPEED:
+					var touch := _contact(a, b)
+					if not touch.is_empty():
+						strikes.append({"a": a, "b": b, "dir": dir, "closing": closing, "offset": touch.offset, "height": touch.height, "wreck": a.wrecked()})
+						break
+			var rel := b.pos - a.pos
+			var along := rel.dot(flat)
+			var shaft := clampf(along, 0.0, reach)
+			if Vector2(along - shaft, rel.cross(flat)).length() < Rules.CAR_RADIUS * 0.8:
+				var up := a.y - b.y + LANCE_UP + tan(a.lance_pitch) * shaft
+				if up > 0.0 and up < Rules.BODY_TOP:
+					a.lance_blocked = true
+		if map.lance_obstructed(a.lance_origin(), a.lance_origin() + dir * Rules.LANCE_LENGTH):
 			a.lance_blocked = true
 	for s in strikes:
-		_apply_strike(s.a, s.b, s.dir, s.closing, s.offset, s.wreck)
+		_apply_strike(s.a, s.b, s.dir, s.closing, s.offset, s.height, s.wreck)
 
 
-func _apply_strike(a: Car, b: Car, dir: Vector2, closing: float, offset: float, from_wreck: bool) -> void:
-	var dmg := Rules.strike_damage(closing, offset)
+func _apply_strike(a: Car, b: Car, dir3: Vector3, closing: float, offset: float, height: float, from_wreck: bool) -> void:
+	var dir := Vector2(dir3.x, dir3.z)
+	var fall := b.vy - a.vy
+	var dmg := Rules.strike_damage(closing, offset, height)
 	dmg.car /= _toughness
 	if from_wreck:
 		dmg.rider *= Rules.WRECK_LANCE_DAMAGE
@@ -229,6 +319,10 @@ func _apply_strike(a: Car, b: Car, dir: Vector2, closing: float, offset: float, 
 	b.since_contact = 0.0
 	a.vel -= dir * closing * Rules.STRIKE_KICK
 	b.vel += dir * closing * Rules.STRIKE_KICK
+	# A stab downwards breaks the fall.
+	a.vy -= dir3.y * closing * Rules.STRIKE_KICK
+	if a.vy > 0.0:
+		a.grounded = false
 	b.yaw_vel += clampf(offset * closing * 0.25, -6.0, 6.0)
 	_jolt(b, dir, closing)
 
@@ -240,23 +334,33 @@ func _apply_strike(a: Car, b: Car, dir: Vector2, closing: float, offset: float, 
 	_play("clang", at, power)
 	if clean:
 		_play("crunch", at, power)
-	_sparks(at, Car.LANCE_HEIGHT, int(12 + 40 * power))
+	_sparks(Vector3(at.x, b.y + clampf(height, 0.3, Rules.BODY_TOP), at.y), int(12 + 40 * power))
 	var label := "%d" % roundi(dmg.rider if clean else dmg.car)
-	if from_wreck:
+	if clean and fall > 6.0 and dir3.y < -0.25:
+		label = "FROM ABOVE! " + label
+	elif dmg.face:
+		label = "IN THE FACE! " + label
+	elif from_wreck:
 		label = "IMPALED! " + label
 	elif clean:
 		label = "CLEAN HIT! " + label
 	else:
 		label += " glance"
-	_popup(at, label, a.color.lightened(0.55), 1.0 + power * 0.5)
+	_popup(_over(b), label, a.color.lightened(0.55), 1.0 + power * 0.5)
 	_after_damage(b, was_alive, was_wrecked, dir, closing)
 
 
 func _bump(a: Car, b: Car) -> void:
 	var d := b.pos - a.pos
 	var dist := d.length()
-	if dist >= Rules.CAR_RADIUS * 2.0:
+	if dist >= Rules.CAR_RADIUS * 2.0 or absf(a.y - b.y) >= Rules.STACK:
 		return
+	if absf(a.y - b.y) > Rules.STACK * 0.5:
+		var top := a if a.y > b.y else b
+		var under := b if top == a else a
+		if top.vy < under.vy - 1.0:
+			_stomp(top, under)
+			return
 	var n := d / dist if dist > 0.001 else Vector2.RIGHT
 	var fix := n * (Rules.CAR_RADIUS * 2.0 - dist) * 0.5
 	a.pos -= fix
@@ -285,7 +389,7 @@ func _bump(a: Car, b: Car) -> void:
 	_play("crunch", at, power * 0.8)
 	_shake(at, power * 0.8)
 	_hitstop = maxf(_hitstop, power * 0.06)
-	_sparks(at, 0.5, int(8 + 20 * power))
+	_sparks(Vector3(at.x, a.y + 0.5, at.y), int(8 + 20 * power))
 	for pair: Array in [[a, dmg.x, -n], [b, dmg.y, n]]:
 		var car: Car = pair[0]
 		var amount: float = pair[1]
@@ -294,17 +398,46 @@ func _bump(a: Car, b: Car) -> void:
 		if was_alive:
 			car.hurt_car(amount, true)
 			if amount >= 3.0:
-				_popup(car.pos, "%d ram" % roundi(amount), Color(1, 0.5, 0.3), 0.9)
+				_popup(_over(car), "%d ram" % roundi(amount), Color(1, 0.5, 0.3), 0.9)
 			_after_damage(car, was_alive, was_wrecked, pair[2], closing)
+
+
+## Landing on somebody: they take it like a ram, and you bounce off.
+func _stomp(top: Car, under: Car) -> void:
+	var speed := under.vy - top.vy
+	top.y = under.y + Rules.STACK
+	top.vy = maxf(Rules.STOMP_BOUNCE, speed * 0.35)
+	top.grounded = false
+	# Slide off rather than bouncing on the same spot.
+	var away := top.pos - under.pos
+	top.vel += (away.normalized() if away.length() > 0.01 else top.forward()) * 2.0
+	top.since_contact = 0.0
+	under.since_contact = 0.0
+	var amount := maxf(0.0, speed - Rules.RAM_MIN_SPEED) * Rules.RAM_DAMAGE / _toughness
+	_play("thud", top.pos, speed / 20.0)
+	_shake(top.pos, clampf(speed / 25.0, 0.1, 0.8))
+	if replica or amount <= 0.0 or phase != Phase.FIGHT or not under.alive():
+		return
+	_play("crunch", under.pos, speed / 25.0)
+	_sparks(Vector3(under.pos.x, under.y + 1.2, under.pos.y), int(8 + speed))
+	var was_wrecked := under.wrecked()
+	under.hurt_car(amount, true)
+	_popup(_over(under), "STOMP! %d" % roundi(amount), Color(1, 0.6, 0.3), 1.2)
+	_after_damage(under, true, was_wrecked, -away.normalized(), speed)
+
+
+## Where text about a car appears.
+func _over(car: Car) -> Vector3:
+	return Vector3(car.pos.x, car.y + 2.6, car.pos.y)
 
 
 func _after_damage(car: Car, was_alive: bool, was_wrecked: bool, dir: Vector2, speed: float) -> void:
 	if was_alive and not car.alive():
 		_fx("unseat", [cars.find(car), dir, speed])
-		_popup(car.pos, "UNSEATED!", Color(1, 0.3, 0.3), 1.8)
+		_popup(_over(car), "UNSEATED!", Color(1, 0.3, 0.3), 1.8)
 		_play("cheer")
 	elif car.wrecked() and not was_wrecked:
-		_popup(car.pos, "WRECKED!", Color(1, 0.55, 0.1), 1.6)
+		_popup(_over(car), "WRECKED!", Color(1, 0.55, 0.1), 1.6)
 		_play("wreck", car.pos, 1.0)
 
 
@@ -363,7 +496,7 @@ func show_effect(kind: String, args: Array) -> void:
 		"popup":
 			_draw_popup(args[0], args[1], args[2], args[3])
 		"sparks":
-			_draw_sparks(args[0], args[1], args[2])
+			_draw_sparks(args[0], args[1])
 		"shake":
 			shake.emit(args[0], args[1])
 		"say":
@@ -380,12 +513,12 @@ func _play(sound: String, at := Vector2.INF, power := 1.0) -> void:
 	_fx("play", [sound, at, power])
 
 
-func _popup(at: Vector2, text: String, color: Color, size: float) -> void:
+func _popup(at: Vector3, text: String, color: Color, size: float) -> void:
 	_fx("popup", [at, text, color, size])
 
 
-func _sparks(at: Vector2, height: float, amount: int) -> void:
-	_fx("sparks", [at, height, amount])
+func _sparks(at: Vector3, amount: int) -> void:
+	_fx("sparks", [at, amount])
 
 
 func _shake(at: Vector2, amount: float) -> void:
@@ -400,7 +533,7 @@ func _jolt(car: Car, dir: Vector2, strength: float) -> void:
 	_fx("jolt", [cars.find(car), dir, strength])
 
 
-func _draw_popup(at: Vector2, text: String, color: Color, size: float) -> void:
+func _draw_popup(at: Vector3, text: String, color: Color, size: float) -> void:
 	if not is_inside_tree():
 		return
 	var l := Label3D.new()
@@ -412,7 +545,7 @@ func _draw_popup(at: Vector2, text: String, color: Color, size: float) -> void:
 	l.pixel_size = 0.0065 * size
 	l.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	l.no_depth_test = true
-	l.position = Vector3(at.x + randf_range(-0.6, 0.6), 2.6 + randf() * 0.8, at.y)
+	l.position = at + Vector3(randf_range(-0.6, 0.6), randf() * 0.8, 0)
 	add_child(l)
 	var t := l.create_tween()
 	t.tween_property(l, "position:y", l.position.y + 2.0, 1.2).set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_CUBIC)
@@ -421,7 +554,7 @@ func _draw_popup(at: Vector2, text: String, color: Color, size: float) -> void:
 	t.tween_callback(l.queue_free)
 
 
-func _draw_sparks(at: Vector2, height: float, amount: int) -> void:
+func _draw_sparks(at: Vector3, amount: int) -> void:
 	if not is_inside_tree():
 		return
 	var p := CPUParticles3D.new()
@@ -429,7 +562,7 @@ func _draw_sparks(at: Vector2, height: float, amount: int) -> void:
 	p.explosiveness = 1.0
 	p.amount = amount
 	p.lifetime = 0.6
-	p.position = Vector3(at.x, height, at.y)
+	p.position = at
 	p.direction = Vector3.UP
 	p.spread = 85
 	p.initial_velocity_min = 3.0

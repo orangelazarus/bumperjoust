@@ -29,6 +29,11 @@ func _ready() -> void:
 		"horn": _make(0.7, func(t: float) -> float:
 			var f := 392.0 if t < 0.16 else 523.0
 			return (sin(TAU * f * t) + 0.5 * sin(TAU * f * 2.0 * t) + 0.3 * sin(TAU * f * 3.0 * t)) * 0.35 * minf(1.0, (0.7 - t) * 5.0)),
+		"jump": _make(0.3, func(t: float) -> float:
+			return sin(TAU * (180.0 * t + 700.0 * t * t)) * exp(-t * 9.0) * 0.7),
+		"pickup": _make(0.35, func(t: float) -> float:
+			var f := 784.0 if t < 0.09 else 1175.0
+			return (sin(TAU * f * t) + 0.3 * sin(TAU * f * 2.0 * t)) * exp(-t * 8.0) * 0.6),
 		"cheer": _make_cheer(),
 	}
 	for i in 14:

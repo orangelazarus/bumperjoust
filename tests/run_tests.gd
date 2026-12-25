@@ -1,6 +1,6 @@
 extends SceneTree
 ## godot --headless --path . -s tests/run_tests.gd
-## Add `-- rules`, `-- ai2`, `-- maps`, `-- net`, `-- wreck` or `-- ai4` to run one part; they are independent.
+## Add `-- rules`, `-- ai2`, `-- ai4`, `-- net`, `-- maps`, `-- map0` to `map3` or `-- wreck0` to `wreck2` to run one part; they are independent.
 
 var _fails := 0
 
@@ -13,21 +13,27 @@ func _initialize() -> void:
 		_test_wreck()
 		_test_ram()
 		_test_stalemate()
+		_test_vertical()
+		_test_decks()
+		_test_pickups()
 	if parts.is_empty() or "ai2" in parts:
 		_test_ai_rounds(2)
 	if parts.is_empty() or "net" in parts:
 		_test_net(0.0, 0.0)
 		_test_net(0.05, 0.05)
 		_test_net(0.12, 0.10)
+		_test_net_jumps()
 		_test_net_abuse()
 		_test_net_rejoin()
+		_test_net_alone()
 	if parts.is_empty() or "maps" in parts:
 		_test_layouts()
 		_test_pillar()
-		for arena in ArenaMap.ARENAS.size():
+	for arena in ArenaMap.ARENAS.size():
+		if parts.is_empty() or "map%d" % arena in parts:
 			_test_map(arena)
-	if parts.is_empty() or "wreck" in parts:
-		for level in 3:
+	for level in 3:
+		if parts.is_empty() or "wreck%d" % level in parts:
 			_test_wreck_odds(level)
 	if parts.is_empty() or "ai4" in parts:
 		_test_ai_rounds(4)
@@ -48,7 +54,7 @@ class Dummy extends RefCounted:
 
 
 func duel() -> JoustMatch:
-	var m := JoustMatch.new()
+	var m := JoustMatch.new(ArenaMap.flat())
 	m.add_car(Car.new("A", Color.RED), Dummy.new())
 	m.add_car(Car.new("B", Color.BLUE), Dummy.new())
 	m.start_round()
@@ -71,15 +77,16 @@ func run(m: JoustMatch, seconds: float) -> void:
 
 func _test_rules() -> void:
 	print("rules")
-	var d := Vector2.RIGHT
-	check(is_equal_approx(Rules.closing_speed(d * 15, Vector2.ZERO, d), Rules.closing_speed(Vector2.ZERO, -d * 15, d)), "same closing speed whoever is moving")
+	var d := Vector3.RIGHT
+	check(is_equal_approx(Rules.closing_speed(d * 15, Vector3.ZERO, d), Rules.closing_speed(Vector3.ZERO, -d * 15, d)), "same closing speed whoever is moving")
 	var slow: float = Rules.strike_damage(8, 0).rider
 	var fast: float = Rules.strike_damage(16, 0).rider
 	check(fast > slow and slow > 0, "faster strike hurts more")
-	var off := Rules.closing_speed(d * 15, Vector2.ZERO, d.rotated(1.0))
+	var off := Rules.closing_speed(d * 15, Vector3.ZERO, d.rotated(Vector3.UP, 1.0))
 	check(off < 15 * 0.6, "badly aimed lance hurts less")
-	check(Rules.closing_speed(d * 15, Vector2.ZERO, -d) < 0, "lance pointing away does nothing")
-	var r := Rules.ram_damage(d * 15, Vector2.ZERO, d)
+	check(Rules.closing_speed(d * 15, Vector3.ZERO, -d) < 0, "lance pointing away does nothing")
+	var e := Vector2.RIGHT
+	var r := Rules.ram_damage(e * 15, Vector2.ZERO, e)
 	check(r.y > r.x * 3, "rammed car takes most of the damage")
 
 
@@ -139,6 +146,143 @@ func _test_stalemate() -> void:
 	m.cars[1].rider_hp = 40
 	run(m, 3)
 	check(m.scores[0] == 1, "both wrecked: healthier rider wins")
+	m.free()
+
+
+## A charges B with the lance at `pitch`; B may jump `early` seconds before contact.
+func charge(m: JoustMatch, speed: float, pitch: float, early := -1.0) -> void:
+	place(m, 16, speed, 0)
+	m.cars[1].lance_angle = PI / 2
+	m.cars[1].aim = PI / 2
+	m.cars[0].lance_pitch = pitch
+	m.cars[0].aim_pitch = pitch
+	(m.cars[0].driver as Dummy).gas = 1.0
+	var jumped := false
+	while m.cars[0].lance_cooldown == 0.0 and m.cars[0].pos.x < m.cars[1].pos.x - 1.0 and m.cars[1].since_contact > 1.0:
+		var gap := m.cars[1].pos.x - m.cars[0].pos.x - Rules.LANCE_LENGTH - Rules.CAR_RADIUS
+		if early >= 0.0 and not jumped and gap / m.cars[0].vel.x < early:
+			m.cars[1].jump = true
+			jumped = true
+		m.step(1.0 / 120)
+	(m.cars[0].driver as Dummy).gas = 0.0
+
+
+func _test_vertical() -> void:
+	print("jumping and aiming up and down")
+	var m := duel()
+	charge(m, 14, 0.0)
+	var body := 100.0 - m.cars[1].rider_hp
+	charge(m, 14, 0.09)
+	var face := 100.0 - m.cars[1].rider_hp
+	charge(m, 14, 0.3)
+	var over := 100.0 - m.cars[1].rider_hp
+	charge(m, 14, -0.2)
+	var low := [100.0 - m.cars[1].rider_hp, 100.0 - m.cars[1].car_hp]
+	check(body > 10 and face > body * 1.25, "the face hurts more than the body (%.0f vs %.0f)" % [face, body])
+	check(over == 0, "too high goes over their head")
+	check(low[0] < body * 0.5 and low[1] > low[0], "too low hits the car")
+	charge(m, 14, 0.0, 0.2)
+	check(m.cars[1].rider_hp == 100 and m.cars[1].jumps == Rules.JUMP_START - 1, "a well-timed jump clears a lance")
+	charge(m, 14, 0.0, 0.02)
+	check(m.cars[1].rider_hp < 100, "a late one does not")
+
+	place(m, 30, 0, 0)
+	var peak := 0.0
+	var presses := 0
+	for i in 360:
+		m.cars[0].jump = i % 5 == 0
+		m.step(1.0 / 120)
+		peak = maxf(peak, m.cars[0].y)
+	check(peak > 1.8 and peak < 2.3 and m.cars[0].jumps == 0 and m.cars[0].y == 0.0, "one point, one jump of %.1f m" % peak)
+	m.cars[0].jumps = 1
+	m.cars[0].car_hp = 0
+	m.cars[0].jump = true
+	m.step(1.0 / 120)
+	check(m.cars[0].jumps == 1 and m.cars[0].grounded, "a wreck cannot jump")
+
+	# Dropped from a height onto someone standing still, lance pointing down.
+	var hurt: Array[float] = []
+	for drop: float in [5.0, 6.5, 8.5]:
+		place(m, 1.6, 0, 0)
+		m.cars[0].y = drop
+		m.cars[0].grounded = false
+		m.cars[0].lance_pitch = -1.05
+		m.cars[0].aim_pitch = -1.05
+		for i in 150:
+			m.step(1.0 / 120)
+			if m.cars[0].lance_cooldown > 0.0:
+				break
+		hurt.append(100.0 - m.cars[1].rider_hp)
+	check(hurt[0] > 0 and hurt[1] > hurt[0] * 1.3 and hurt[2] > hurt[1] * 1.2, "stabbing from above hurts by how far you fell %s" % [hurt])
+
+	place(m, 0.5, 0, 0)
+	m.cars[0].y = 4.0
+	m.cars[0].grounded = false
+	m.cars[0].lance_angle = PI
+	m.cars[0].aim = PI
+	run(m, 0.5)
+	check(m.cars[1].car_hp < 90 and m.cars[0].car_hp == 100, "landing on a car stomps it (%.0f left)" % m.cars[1].car_hp)
+	m.free()
+
+
+func _test_decks() -> void:
+	print("decks and ramps")
+	for arena in ArenaMap.ARENAS.size():
+		var m := JoustMatch.new(ArenaMap.new(arena, 0))
+		m.add_car(Car.new("A", Color.RED), Dummy.new())
+		m.add_car(Car.new("B", Color.BLUE), Dummy.new())
+		m.start_round()
+		m.phase = JoustMatch.Phase.FIGHT
+		var name: String = ArenaMap.ARENAS[arena].name
+		m.cars[1].pos = Vector2(0, m.map.half_z - 2.0)
+		var ok := true
+		for s in m.map.solids:
+			if s.uphill == 0.0:
+				continue
+			# Up every ramp, onto its deck, at a crawl and at speed.
+			for speed: float in [4.0, 16.0]:
+				var a := m.cars[0]
+				a.reset(s.foot(), 0.0 if s.uphill > 0.0 else PI)
+				a.vel = Vector2(s.uphill * speed, 0)
+				(a.driver as Dummy).gas = 0.6
+				for i in 400:
+					m.step(1.0 / 120)
+					if (a.pos.x - s.head().x) * s.uphill > 0.0:
+						break
+				ok = ok and absf(a.y - s.high) < 0.7
+		check(ok, "%s: every ramp leads up" % name)
+		# Into the side of a deck, then off the top of it.
+		var deck := m.map.solids[0]
+		var a := m.cars[0]
+		(a.driver as Dummy).gas = 0.0
+		a.reset(Vector2(deck.rect.get_center().x, deck.rect.end.y + 4.0), -PI / 2)
+		a.vel = Vector2(0, -16)
+		run(m, 0.6)
+		var stopped := a.y == 0.0 and a.pos.y > deck.rect.end.y + 1.0
+		a.reset(deck.rect.get_center() + Vector2(0, deck.rect.size.y * 0.5 - 1.0), PI / 2)
+		var from := a.y
+		a.vel = Vector2(0, 10)
+		run(m, 1.0)
+		check(stopped and from > 2.0 and a.y == 0.0, "%s: walls stop you, edges drop you" % name)
+		m.free()
+
+
+func _test_pickups() -> void:
+	print("jump pickups")
+	var m := JoustMatch.new()
+	m.add_car(Car.new("A", Color.RED), Dummy.new())
+	m.add_car(Car.new("B", Color.BLUE), Dummy.new())
+	m.start_round()
+	m.phase = JoustMatch.Phase.FIGHT
+	var k := m.map.pickups[0]
+	check(m.map.pickups.size() >= 3 and m.map.ground(k.pos) > 2.0, "one is up on the deck")
+	m.cars[0].reset(k.pos, 0.0)
+	run(m, 0.1)
+	check(m.cars[0].jumps == Rules.JUMP_START + 1 and k.wait > 0.0, "driving over it gives a jump point")
+	run(m, Rules.PICKUP_RESPAWN + 0.1)
+	check(m.cars[0].jumps == Rules.JUMP_START + 2, "it comes back")
+	run(m, Rules.PICKUP_RESPAWN + 0.1)
+	check(m.cars[0].jumps == Rules.JUMP_MAX and k.wait == 0.0, "a full car leaves it for others")
 	m.free()
 
 
@@ -253,6 +397,8 @@ func _test_map(arena: int) -> void:
 		for i in 4 if clutter == 2 else 2:
 			m.add_car(Car.new("CPU%d" % i, Color.RED), AIDriver.new(1))
 		var clear := true
+		var climbed := 0.0
+		var buried := {}
 		var judged := 0
 		var time := 0.0
 		var n := 12
@@ -264,9 +410,16 @@ func _test_map(arena: int) -> void:
 				for c in m.cars:
 					clear = clear and c.pos.is_finite() and m.map.clamp_inside(c.pos, 1.0).distance_to(c.pos) < 0.3
 					for o in m.map.obstacles:
-						clear = clear and c.pos.distance_to(o.pos) > o.radius + 0.6
+						clear = clear and (c.y > 0.5 or c.pos.distance_to(o.pos) > o.radius + 0.6)
+					# Never inside a deck, and up on each storey now and then.
+					# (A shove up a slope is put right on the next tick.)
+					var sunk := c.y < m.map.ground(c.pos, c.y) - 0.15 or m.map.ground(c.pos) > c.y + Rules.STEP + 0.15
+					buried[c] = buried.get(c, 0) + 1 if sunk else 0
+					clear = clear and buried[c] < 3
+					climbed = maxf(climbed, c.y if c.grounded else 0.0)
 			judged += int(m.cars.filter(func(c: Car) -> bool: return c.alive()).size() > 1)
 		print("%s, %s, %d cars: average %.0f s, judged %d of %d" % [ArenaMap.ARENAS[arena].name, ArenaMap.CLUTTER[clutter], m.cars.size(), time - 3.0, judged, n])
+		check(climbed > 2.3, "the high ground gets used (%.1f m)" % climbed)
 		check(clear, "nobody ends up inside an obstacle or wall")
 		check(judged <= n / 2, "most rounds end with an unseating")
 		m.free()
@@ -328,7 +481,7 @@ func _test_net(delay: float, loss: float) -> void:
 	# How far a correction moves my own car, and how far off the drawn cars are.
 	var fix := [0.0, 0.0, 0]
 	var agree := [0, 0]
-	p.run(45.0, func() -> void:
+	p.run(90.0, func() -> void:
 		var c := p.client.game.cars[1]
 		fix[0] += c.shown_pos().distance_to(c.pos)
 		fix[1] = maxf(fix[1], c.shown_pos().distance_to(c.pos))
@@ -355,6 +508,36 @@ func _test_net(delay: float, loss: float) -> void:
 	p.done()
 
 
+class Hopper extends RefCounted:
+	var n := 0
+	var pressed := 0
+	func think(car: Car, _cars: Array[Car], _dt: float) -> void:
+		n += 1
+		car.throttle = 0.3
+		car.jump = n % 150 == 0
+		pressed += int(car.jump)
+
+
+## Lost packets must neither lose a jump nor repeat one.
+func _test_net_jumps() -> void:
+	print("online, jumping with 20% loss")
+	var hopper := Hopper.new()
+	var p := Pair.new(0.05, 0.2, hopper, Dummy.new())
+	p.run(3.6)
+	p.host.game.map.pickups.clear()
+	p.host.game.cars[1].jumps = 99
+	var seen := [0, true, hopper.pressed, 0.0]
+	p.run(12.0, func() -> void:
+		var up := not p.host.game.cars[1].grounded and p.host.game.cars[1].vy > 0.0
+		seen[0] += int(up and not seen[1])
+		seen[1] = up
+		seen[3] = maxf(seen[3], absf(p.client.game.cars[1]._drift_y)))
+	var asked: int = hopper.pressed - seen[2]
+	check(absi(seen[0] - asked) <= 1 and asked > 5, "%d presses, %d jumps" % [asked, seen[0]])
+	check(seen[3] < 0.6, "and they look smooth (largest height correction %.2f m)" % seen[3])
+	p.done()
+
+
 ## An altered client: flips its aim every tick, wants 50x throttle, sends junk.
 class Cheat extends RefCounted:
 	var n := 0
@@ -362,24 +545,30 @@ class Cheat extends RefCounted:
 		n += 1
 		car.throttle = 50.0
 		car.aim = wrapf(car.lance_angle + 3.0, -PI, PI)
+		car.aim_pitch = 9.0 if n % 2 else -9.0
+		car.jump = true
 
 
 func _test_net_abuse() -> void:
 	print("online, cheating client")
 	var p := Pair.new(0.02, 0.0, Cheat.new(), Dummy.new())
 	p.run(3.5)
-	var seen := [0.0, 0.0, p.host.game.cars[1].lance_angle]
+	var seen := [0.0, 0.0, p.host.game.cars[1].lance_angle, 0.0, 0]
+	p.host.game.map.pickups.clear()
 	p.run(6.0, func() -> void:
 		var c := p.host.game.cars[1]
 		seen[0] = maxf(seen[0], c.vel.length())
 		seen[1] = maxf(seen[1], absf(angle_difference(seen[2], c.lance_angle)) * 120.0)
-		seen[2] = c.lance_angle)
+		seen[2] = c.lance_angle
+		seen[3] = maxf(seen[3], absf(c.lance_pitch))
+		seen[4] = mini(seen[4], c.jumps))
 	check(seen[0] < 18.5, "speed limit holds (%.1f m/s)" % seen[0])
 	check(seen[1] < Rules.LANCE_TURN * 1.05, "lance speed limit holds (%.2f rad/s)" % seen[1])
+	check(seen[3] <= -Rules.PITCH_DOWN and seen[4] == 0 and p.host.game.cars[1].jumps == 0, "no jumping without points")
 	var before := p.host.game.cars[1].rider_hp
 	var state := PackedFloat32Array()
-	state.resize(26)
-	for junk: Variant in [[], ["x"], [4], [4, NAN, NAN, NAN, NAN], [4, "a", [], {}, null], [2, 9999, 1, 0, 1, 0, 0, [3, 3], state], [3, [["unseat", [0, Vector2.RIGHT, 9.0]]]], [1, 5, state], 7, "hello"]:
+	state.resize(Car.PACKED * 2)
+	for junk: Variant in [[], ["x"], [4], [4, NAN, NAN, NAN, NAN, NAN, NAN], [4, "a", [], {}, null, 1, 1], [4, 1e6, 1, 1, 1], [2, 9999, 1, 0, 1, 0, 0, [3, 3], state, 0, 0], [3, [["unseat", [0, Vector2.RIGHT, 9.0]]]], [1, 5, state, PackedVector2Array()], 7, "hello"]:
 		p.links[1].send("h", var_to_bytes(junk), true)
 	p.links[1].send("h", PackedByteArray([1, 2, 3, 4, 5, 6, 7, 8, 9]), true)
 	p.run(0.5)
@@ -401,3 +590,27 @@ func _test_net_rejoin() -> void:
 	check(p.client.game.cars[1].pos.distance_to(p.host.game.cars[1].pos) < 1.5, "and carries on from where it was")
 	old.free()
 	p.done()
+
+
+func _test_net_alone() -> void:
+	print("online, playing alone")
+	var net := NetSession.new()
+	var given := [{"id": "h", "name": "Host"}]
+	net.setup(NetLink.new(), "h", "h", given, 0, 1)
+	net.ready_to_play.connect(func(info: Dictionary) -> void:
+		var m := JoustMatch.new(ArenaMap.new(info.arena, info.clutter))
+		for i in info.names.size():
+			m.add_car(Car.new(info.names[i], Color.RED), AIDriver.new(1) if i == info.me else null)
+		net.attach(m))
+	net.begin()
+	check(net.game != null and net.game.cars.size() == 4 and given.size() == 1, "starts at once with three computer drivers")
+	check(net.game.cars.slice(1).all(func(c: Car) -> bool: return c.driver is AIDriver), "who drive themselves")
+	check(net.players.map(func(p: Dictionary) -> String: return p.id) == ["h", "cpu1", "cpu2", "cpu3"], "under the ids the site expects")
+	net.set_roster(["h"])
+	for i in 120 * 110 * 15:
+		net.tick(1.0 / 120)
+		if net.game.phase == JoustMatch.Phase.MATCH_END:
+			break
+	check(net.game.scores.count(JoustMatch.WINS_NEEDED) == 1, "and somebody wins it %s" % [net.game.scores])
+	net.game.free()
+	net.free()

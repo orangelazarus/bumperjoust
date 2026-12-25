@@ -13,6 +13,8 @@ const TICK := 1.0 / 120.0
 const SNAPSHOT_EVERY := 4    ## 30 a second.
 const INPUT_EVERY := 2
 const MAX_REPLAY := 48       ## Ticks; beyond 400 ms prediction is just guessing.
+const RULES := 2               ## Raise when old and new versions could not play together.
+const CPU_NAMES: Array[String] = ["Lady Crash", "Baron Bump", "Dame Dodgem"]
 const FILL_AFTER := 40.0     ## Seconds before absent players are played by the CPU.
 
 var link: NetLink
@@ -32,6 +34,8 @@ var _fx: Array = []
 var _history := {}
 var _me := -1
 var _round_seen := -1
+var _jump_tick := -99
+var _jump_count := 0          ## Presses so far. Sent as a total, so a lost packet loses nothing.
 
 
 func setup(p_link: NetLink, p_my_id: String, host_id: String, p_players: Array, p_arena := 0, p_clutter := 0) -> void:
@@ -47,7 +51,12 @@ func setup(p_link: NetLink, p_my_id: String, host_id: String, p_players: Array, 
 
 
 func begin() -> void:
-	if is_host and players.size() < 2:
+	if is_host and players.size() == 1:
+		# Playing alone: computer drivers take the other cars. pooldooks.com
+		# knows them by these ids when the score comes in.
+		players = players.duplicate()
+		for i in range(1, CPU_NAMES.size() + 1):
+			players.append({"id": "cpu%d" % i, "name": CPU_NAMES[i - 1]})
 		_start_hosting()
 	else:
 		_report_waiting()
@@ -101,7 +110,7 @@ func attach(p_game: JoustMatch) -> void:
 				_hand_to_cpu(i)
 	game.effect.connect(func(kind: String, args: Array) -> void: _fx.append([kind, args]))
 	game.obstacles_changed.connect(_send_round)
-	_broadcast([Msg.START, arena, clutter, players], true)
+	_broadcast([Msg.START, arena, clutter, players, RULES], true)
 	game.start_round()
 
 
@@ -111,15 +120,23 @@ func _host_tick(dt: float) -> void:
 	if not _fx.is_empty():
 		_broadcast([Msg.EFFECTS, _fx], true)
 		_fx = []
+	for i in game.cars.size():
+		if game.cars[i].driver is RemoteDriver and (game.cars[i].driver as RemoteDriver).silent():
+			_hand_to_cpu(i)
 	if _tick % SNAPSHOT_EVERY == 0:
 		_seq += 1
+		var taken := 0
+		for i in game.map.pickups.size():
+			if game.map.pickups[i].wait > 0.0:
+				taken |= 1 << i
 		var state := PackedFloat32Array()
 		for c in game.cars:
 			state.append_array(c.pack())
 		for i in game.cars.size():
 			if _here.has(players[i].id) and game.cars[i].driver is RemoteDriver:
-				var ack := roundi((game.cars[i].driver as RemoteDriver).tick)
-				_send(players[i].id, [Msg.SNAPSHOT, _seq, game.round_no, ack, game.phase, game.timer, game.clock, game.scores, state], false)
+				var remote := game.cars[i].driver as RemoteDriver
+				var ack := roundi(remote.tick)
+				_send(players[i].id, [Msg.SNAPSHOT, _seq, game.round_no, ack, game.phase, game.timer, game.clock, game.scores, state, taken, remote.presses_done()], false)
 
 
 func _send_round() -> void:
@@ -130,7 +147,10 @@ func _round_message() -> Array:
 	var o := PackedFloat32Array()
 	for x in game.map.obstacles:
 		o.append_array([x.kind, x.pos.x, x.pos.y, x.radius])
-	return [Msg.ROUND, game.round_no, o]
+	var k := PackedVector2Array()
+	for x in game.map.pickups:
+		k.append(x.pos)
+	return [Msg.ROUND, game.round_no, o, k]
 
 
 func _hand_to_cpu(i: int) -> void:
@@ -149,10 +169,14 @@ func _client_tick(dt: float) -> void:
 	var mine := game.cars[_me]
 	if mine.alive():
 		mine.driver.think(mine, game.cars, dt)
-	_history[_tick] = [mine.throttle, mine.steer, mine.aim]
+	if mine.jump:
+		_jump_count += 1
+		_jump_tick = _tick
+	_history[_tick] = [mine.throttle, mine.steer, mine.aim, mine.aim_pitch]
 	_history.erase(_tick - MAX_REPLAY * 2)
-	if _tick % INPUT_EVERY == 0:
-		_broadcast([Msg.INPUT, _tick, mine.throttle, mine.steer, mine.aim], false)
+	# A jump goes out at once and several times over: losing it would show.
+	if _tick % INPUT_EVERY == 0 or _tick - _jump_tick < 6:
+		_broadcast([Msg.INPUT, _tick, mine.throttle, mine.steer, mine.aim, mine.aim_pitch, _jump_count], false)
 	game.advance(dt)
 	game.update_lances()
 	for c in game.cars:
@@ -160,7 +184,7 @@ func _client_tick(dt: float) -> void:
 
 
 func _apply_snapshot(m: Array) -> void:
-	if m.size() != 9 or not m[8] is PackedFloat32Array or not m[7] is Array:
+	if m.size() != 11 or not m[9] is int or not m[10] is int or not m[8] is PackedFloat32Array or not m[7] is Array:
 		return
 	var state: PackedFloat32Array = m[8]
 	if state.size() != game.cars.size() * Car.PACKED or m[7].size() != game.cars.size():
@@ -180,23 +204,30 @@ func _apply_snapshot(m: Array) -> void:
 	for i in game.scores.size():
 		game.scores[i] = m[7][i]
 
+	for i in game.map.pickups.size():
+		game.map.pickups[i].wait = 1.0 if int(m[9]) & (1 << i) else 0.0
+
 	var before: Array = []
 	for i in game.cars.size():
 		var c := game.cars[i]
-		before.append([c.shown_pos(), c.shown_heading()])
+		before.append([c.shown_pos(), c.shown_heading(), c.shown_y()])
 		c.unpack(state, i * Car.PACKED)
 	# The snapshot is from the past: play forward to now, with my own inputs.
 	var behind := clampi(_tick - int(m[3]), 0, MAX_REPLAY)
 	var mine := game.cars[_me]
+	# My last jump is replayed until the host has acted on it, and not after.
+	var jump_at := maxi(_jump_tick, _tick - behind + 1) if _jump_count > int(m[10]) and _tick - _jump_tick < MAX_REPLAY else -1
 	for t in range(_tick - behind + 1, _tick + 1):
 		if _history.has(t):
 			var h: Array = _history[t]
 			mine.throttle = h[0]
 			mine.steer = h[1]
 			mine.aim = h[2]
+			mine.aim_pitch = h[3]
+		mine.jump = t == jump_at
 		game.advance(TICK)
 	for i in game.cars.size():
-		game.cars[i].ease_from(before[i][0], before[i][1])
+		game.cars[i].ease_from(before[i][0], before[i][1], before[i][2])
 	var ping := behind * TICK * 1000.0
 	game.ping_ms = roundi(ping if game.ping_ms < 0 else lerpf(game.ping_ms, ping, 0.1))
 
@@ -214,7 +245,7 @@ func _on_joined(id: String) -> void:
 		if i < 0:
 			return
 		game.cars[i].driver = RemoteDriver.new()
-		_send(id, [Msg.START, arena, clutter, players], true)
+		_send(id, [Msg.START, arena, clutter, players, RULES], true)
 		_send(id, _round_message(), true)
 	elif _here.size() >= players.size() - 1:
 		_start_hosting()
@@ -244,15 +275,17 @@ func _on_packet(from: String, data: PackedByteArray) -> void:
 	var m: Array = v
 	if is_host:
 		var i := _seat(from)
-		if m[0] == Msg.INPUT and game and i >= 0 and game.cars[i].driver is RemoteDriver:
+		if m[0] == Msg.INPUT and m.size() == 7 and game and i >= 0 and i != _me and _here.has(from):
+			if not game.cars[i].driver is RemoteDriver:
+				game.cars[i].driver = RemoteDriver.new()  # Slow to start, but here after all.
 			(game.cars[i].driver as RemoteDriver).receive(m)
 		return
 	match m[0]:
 		Msg.START:
 			_follow(m)
 		Msg.ROUND:
-			if game and m.size() == 3 and m[2] is PackedFloat32Array:
-				_follow_round(m[1], m[2])
+			if game and m.size() == 4 and m[2] is PackedFloat32Array and m[3] is PackedVector2Array:
+				_follow_round(m[1], m[2], m[3])
 		Msg.SNAPSHOT:
 			if game:
 				_apply_snapshot(m)
@@ -264,7 +297,10 @@ func _on_packet(from: String, data: PackedByteArray) -> void:
 
 
 func _follow(m: Array) -> void:
-	if m.size() != 4 or not m[3] is Array:
+	if m.size() < 4 or not m[3] is Array:
+		return
+	if m.size() != 5 or m[4] != RULES:
+		status.emit("The host has a different version of the game.\nGet the latest one to play together.")
 		return
 	arena = clampi(int(m[1]), 0, ArenaMap.ARENAS.size() - 1)
 	clutter = clampi(int(m[2]), 0, ArenaMap.CLUTTER.size() - 1)
@@ -278,7 +314,7 @@ func _follow(m: Array) -> void:
 	ready_to_play.emit({"arena": arena, "clutter": clutter, "me": _seat(my_id), "names": _names()})
 
 
-func _follow_round(number: int, o: PackedFloat32Array) -> void:
+func _follow_round(number: int, o: PackedFloat32Array, spots: PackedVector2Array) -> void:
 	var list: Array[ArenaMap.Obstacle] = []
 	for i in range(0, o.size() - 3, 4):
 		var x := ArenaMap.Obstacle.new()
@@ -287,7 +323,12 @@ func _follow_round(number: int, o: PackedFloat32Array) -> void:
 		x.radius = o[i + 3]
 		list.append(x)
 	_silence = 0.0
-	game.follow_round(number, list)
+	var pickups: Array[ArenaMap.Pickup] = []
+	for p in spots:
+		var k := ArenaMap.Pickup.new()
+		k.pos = p
+		pickups.append(k)
+	game.follow_round(number, list, pickups)
 
 
 func _seat(id: String) -> int:

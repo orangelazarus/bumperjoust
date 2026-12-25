@@ -1,9 +1,9 @@
 class_name Car
 extends Node3D
-## One bumper car, its rider and lance. The game is played on a flat plane, so
-## the simulation is 2D: Vector2(x, z), angles clockwise seen from above.
+## One bumper car, its rider and lance. Positions are Vector2(x, z) plus a
+## height `y` for the wheels; angles are clockwise seen from above.
 
-const LANCE_HEIGHT := 1.42
+const LANCE_HEIGHT := Rules.LANCE_HEIGHT
 
 var display_name := "Car"
 var color := Color.RED
@@ -15,13 +15,20 @@ var map: ArenaMap
 var throttle := 0.0
 var steer := 0.0
 var aim := 0.0               ## Desired lance angle (world).
+var aim_pitch := 0.0         ## Desired tilt, up is positive.
+var jump := false            ## True for the one tick the button goes down.
 
 # Simulation state.
 var pos := Vector2.ZERO
 var vel := Vector2.ZERO
+var y := 0.0
+var vy := 0.0
+var grounded := true
+var jumps := Rules.JUMP_START ## Jump points left.
 var heading := 0.0
 var yaw_vel := 0.0
 var lance_angle := 0.0
+var lance_pitch := 0.0
 var lance_cooldown := 0.0
 var lance_blocked := false   ## Someone is inside the lance's reach.
 var car_hp := Rules.MAX_HP
@@ -38,6 +45,9 @@ var _smoke: CPUParticles3D
 var _fire: CPUParticles3D
 var _paint: StandardMaterial3D
 var _lift := 0.0
+var _jump_wait := 0.0
+var _drift_y := 0.0
+var _slope := 0.0
 var _drift := Vector2.ZERO   ## Online: hides corrections by easing them in.
 var _drift_turn := 0.0
 var _tilt := Vector2.ZERO
@@ -72,12 +82,31 @@ func lance_dir() -> Vector2:
 	return Vector2.from_angle(lance_angle)
 
 
-func lance_tip() -> Vector2:
-	return pos + lance_dir() * Rules.LANCE_LENGTH
+## The next three are (x, height, z).
+func lance_dir3() -> Vector3:
+	var flat := Vector2.from_angle(lance_angle) * cos(lance_pitch)
+	return Vector3(flat.x, sin(lance_pitch), flat.y)
+
+
+func lance_origin() -> Vector3:
+	return Vector3(pos.x, y + LANCE_HEIGHT, pos.y)
+
+
+func vel3() -> Vector3:
+	return Vector3(vel.x, vy, vel.y)
 
 
 func reset(p_pos: Vector2, p_heading: float) -> void:
 	pos = p_pos
+	y = map.ground(pos) if map else 0.0
+	vy = 0.0
+	grounded = true
+	jumps = Rules.JUMP_START
+	jump = false
+	_jump_wait = 0.0
+	lance_pitch = 0.0
+	aim_pitch = 0.0
+	_drift_y = 0.0
 	heading = p_heading
 	lance_angle = p_heading
 	aim = p_heading
@@ -110,8 +139,21 @@ func integrate(dt: float) -> void:
 	lance_cooldown = maxf(0.0, lance_cooldown - dt)
 	if alive():
 		lance_angle = rotate_toward(lance_angle, aim, lance_turn() * dt)
+		lance_pitch = move_toward(lance_pitch, clampf(aim_pitch, Rules.PITCH_DOWN, Rules.PITCH_UP), lance_turn() * dt)
 
-	if wrecked() or not alive():
+	_jump_wait = Rules.JUMP_BUFFER if jump else maxf(0.0, _jump_wait - dt)
+	jump = false
+	if _jump_wait > 0.0 and grounded and jumps > 0 and alive() and not wrecked():
+		jumps -= 1
+		_jump_wait = 0.0
+		vy = Rules.JUMP_SPEED
+		grounded = false
+
+	if not grounded:
+		# Nothing to push against: only a little steering in the air.
+		if alive() and not wrecked():
+			yaw_vel = lerpf(yaw_vel, steer * Rules.TURN_RATE * 0.6, 1.0 - exp(-3.0 * dt))
+	elif wrecked() or not alive():
 		# Dead weight: it can be shoved around, but it cannot drive.
 		vel = vel.move_toward(Vector2.ZERO, Rules.WRECK_FRICTION * dt)
 		yaw_vel = move_toward(yaw_vel, 0.0, 4.0 * dt)
@@ -134,6 +176,34 @@ func integrate(dt: float) -> void:
 
 	heading = wrapf(heading + yaw_vel * dt, -PI, PI)
 	pos += vel * dt
+
+
+## Falls, lands, and follows ramps. Returns the speed of a landing, else 0.
+func settle(dt: float) -> float:
+	var floor_y := map.ground(pos, y)
+	if grounded:
+		if floor_y >= y - 0.12:
+			if floor_y > y + 0.12:
+				_drift_y -= floor_y - y
+			y = floor_y
+			vy = 0.0
+			return 0.0
+		grounded = false
+	vy -= Rules.GRAVITY * dt
+	y += vy * dt
+	if vy <= 0.0 and y <= floor_y:
+		if floor_y > y + 0.12:
+			_drift_y -= floor_y - y
+		var speed := -vy
+		y = floor_y
+		vy = 0.0
+		grounded = true
+		return speed
+	if y < floor_y:
+		# Rising, but the ramp below rises faster.
+		_drift_y -= floor_y - y
+		y = floor_y
+	return 0.0
 
 
 ## Ram damage lands on the car; once the car is dead some reaches the rider.
@@ -169,24 +239,31 @@ func shown_pos() -> Vector2:
 	return pos + _drift
 
 
+func shown_y() -> float:
+	return y + _drift_y
+
+
 func shown_heading() -> float:
 	return heading + _drift_turn
 
 
 ## The state just jumped; keep drawing from `old_pos` and ease across.
-func ease_from(old_pos: Vector2, old_heading: float) -> void:
+func ease_from(old_pos: Vector2, old_heading: float, old_y: float) -> void:
 	_drift = old_pos - pos
+	_drift_y = old_y - y
 	_drift_turn = angle_difference(heading, old_heading)
 	if _drift.length() > 5.0:
 		_drift = Vector2.ZERO
 		_drift_turn = 0.0
+		_drift_y = 0.0
 
 
-const PACKED := 13
+const PACKED := 18
 
 func pack() -> PackedFloat32Array:
 	return PackedFloat32Array([pos.x, pos.y, vel.x, vel.y, heading, yaw_vel, lance_angle,
-		lance_cooldown, car_hp, rider_hp, throttle, steer, aim])
+		lance_cooldown, car_hp, rider_hp, throttle, steer, aim,
+		y, vy, lance_pitch, aim_pitch, jumps])
 
 
 func unpack(f: PackedFloat32Array, at: int) -> void:
@@ -201,16 +278,32 @@ func unpack(f: PackedFloat32Array, at: int) -> void:
 	throttle = f[at + 10]
 	steer = f[at + 11]
 	aim = f[at + 12]
+	y = f[at + 13]
+	vy = f[at + 14]
+	lance_pitch = f[at + 15]
+	aim_pitch = f[at + 16]
+	jumps = int(f[at + 17])
+	grounded = vy <= 0.0 and y <= map.ground(pos, y) + 0.02
+	jump = false
+	_jump_wait = 0.0
 
 
 func sync_visuals(dt: float) -> void:
 	var ease_out := exp(-10.0 * dt)
 	_drift *= ease_out
 	_drift_turn *= ease_out
-	position = Vector3(shown_pos().x, 0, shown_pos().y)
+	_drift_y *= ease_out
+	position = Vector3(shown_pos().x, shown_y(), shown_pos().y)
 	rotation.y = -shown_heading()
 	_tilt = _tilt.lerp(Vector2.ZERO, 1.0 - exp(-6.0 * dt))
-	_body.rotation = Vector3(_tilt.y, 0, -_tilt.x)
+	# Nose up or down with the ramp, or with the jump.
+	var lean := clampf(vy * 0.025, -0.35, 0.25)
+	if grounded and map:
+		var d := forward() * 0.8
+		lean = atan2(map.ground(pos + d, y) - map.ground(pos - d, y), 1.6) if y > 0.0 else 0.0
+	_slope = lerpf(_slope, clampf(lean, -0.4, 0.4), 1.0 - exp(-12.0 * dt))
+	_body.rotation = Vector3(_tilt.y, 0, _slope - _tilt.x)
+	_body.position.y = absf(_slope) * 0.5
 
 	var up := 0.0
 	if lance_cooldown > 0.1:
@@ -219,7 +312,7 @@ func sync_visuals(dt: float) -> void:
 		up = 0.55
 	_lift = lerpf(_lift, up, 1.0 - exp(-14.0 * dt))
 	_lance_pivot.rotation.y = -(lance_angle - shown_heading())
-	_lance.rotation.z = _lift
+	_lance.rotation.z = lance_pitch + _lift
 	_guide.visible = is_human and alive() and lance_cooldown <= 0.1
 
 	if is_inside_tree():
@@ -232,10 +325,12 @@ func sync_visuals(dt: float) -> void:
 	if _flying and _rider.visible:
 		_fly_vel.y -= 18.0 * dt
 		_rider.position += _fly_vel * dt
-		if _rider.position.y > 0.3:
+		var at := to_global(_rider.position) if is_inside_tree() else _rider.position
+		var rest := (map.ground(Vector2(at.x, at.z), at.y) if map else 0.0) - position.y + 0.3
+		if _rider.position.y > rest:
 			_rider.rotation += Vector3(5, 2, 7) * dt
 		else:
-			_rider.position.y = 0.3
+			_rider.position.y = rest
 			_fly_vel = Vector3.ZERO
 
 
@@ -324,14 +419,14 @@ func _build() -> void:
 	guard.height = 0.3
 	_mesh(_lance, guard, chrome, Vector3(0.65, 0, 0)).rotation.z = -PI / 2
 
-	# Faint line on the floor showing where a human's lance points.
-	var quad := PlaneMesh.new()
-	quad.size = Vector2(11, 0.12)
+	# Faint line carrying on from a human's lance, to aim by.
+	var beam := BoxMesh.new()
+	beam.size = Vector3(9, 0.035, 0.035)
 	var gm := StandardMaterial3D.new()
 	gm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	gm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	gm.albedo_color = Color(color.lightened(0.5), 0.35)
-	_guide = _mesh(_lance_pivot, quad, gm, Vector3(Rules.LANCE_LENGTH + 5.5, 0.04 - LANCE_HEIGHT, 0))
+	_guide = _mesh(_lance, beam, gm, Vector3(Rules.LANCE_LENGTH + 4.6, 0, 0))
 	_guide.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 	_smoke = _puffs(Color(0.25, 0.25, 0.27, 0.5), 1.4, 0.5)
