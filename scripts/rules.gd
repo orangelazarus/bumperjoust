@@ -50,6 +50,8 @@ const FACE_OFFSET := 0.3
 const FACE_DAMAGE := 1.4
 
 # --- Blocking ---
+const BLOCK_START := 1       ## Blocks at the start of a round. Raising the guard costs one, hit or miss.
+const BLOCK_MAX := 3
 # A block beats a lance, a ram beats a block, a lance beats a ram.
 const GUARD_TIME := 0.32     ## How long a raised guard lasts.
 const GUARD_WAIT := 1.1      ## From raising it until it can be raised again...

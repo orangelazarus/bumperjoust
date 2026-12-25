@@ -285,6 +285,19 @@ func _test_pickups() -> void:
 	check(m.cars[0].jumps == Rules.JUMP_START + 2, "it comes back")
 	run(m, Rules.PICKUP_RESPAWN + 0.1)
 	check(m.cars[0].jumps == Rules.JUMP_MAX and k.wait == 0.0, "a full car leaves it for others")
+	for arena in ArenaMap.ARENAS.size():
+		var l := ArenaMap.new(arena, 1)
+		var rng := RandomNumberGenerator.new()
+		for i in 20:
+			rng.seed = i
+			l.scatter(rng)
+			var shields := l.pickups.filter(func(q: ArenaMap.Pickup) -> bool: return q.block)
+			if shields.size() < 2 or shields.any(func(q: ArenaMap.Pickup) -> bool: return l.clamp_inside(q.pos, 8.9) != q.pos):
+				check(false, "arena %d, layout %d: shields to fetch, away from the walls" % [arena, i])
+	var s: ArenaMap.Pickup = m.map.pickups.filter(func(q: ArenaMap.Pickup) -> bool: return q.block)[0]
+	m.cars[0].reset(s.pos, 0.0)
+	run(m, 0.1)
+	check(m.cars[0].blocks == Rules.BLOCK_START + 1 and m.cars[0].jumps == Rules.JUMP_START, "a shield gives a block, not a jump")
 	m.free()
 
 
@@ -599,12 +612,19 @@ func _test_block() -> void:
 	var m := duel()
 	place(m, 30, 0, 0)
 	var up := 0
+	m.cars[0].blocks = 3
 	for i in 240:
 		m.cars[0].block = true
 		var was := m.cars[0].guard
 		m.step(1.0 / 120)
 		up += int(m.cars[0].guard > was)
 	check(up == 2, "holding or mashing it gives one guard per %.1f s" % Rules.GUARD_WAIT)
+	check(m.cars[0].blocks == 1, "each one costs a block")
+	m.cars[0].blocks = 0
+	run(m, 1.5)
+	m.cars[0].block = true
+	run(m, 0.1)
+	check(m.cars[0].guard == 0.0, "no blocks left, no guard")
 	# Guard up, lance on target, plenty of speed: no strike until it drops.
 	place(m, 5.8, 10, 0)
 	m.cars[1].lance_angle = PI / 2
@@ -698,7 +718,7 @@ func _test_net_abuse() -> void:
 	var before := p.host.game.cars[1].rider_hp
 	var state := PackedFloat32Array()
 	state.resize(Car.PACKED * 2)
-	for junk: Variant in [[], ["x"], [4], [4, NAN, NAN, NAN, NAN, NAN, NAN, NAN], [4, "a", [], {}, null, 1, 1, 1], [4, 1e6, 1, 1, 1, 1, 1], [2, 9999, 1, 0, 1, 0, 0, [3, 3], state, 0, 0], [3, [["unseat", [0, Vector2.RIGHT, 9.0]]]], [1, 5, state, PackedVector2Array()], 7, "hello"]:
+	for junk: Variant in [[], ["x"], [4], [4, NAN, NAN, NAN, NAN, NAN, NAN, NAN], [4, "a", [], {}, null, 1, 1, 1], [4, 1e6, 1, 1, 1, 1, 1], [2, 9999, 1, 0, 1, 0, 0, [3, 3], state, 0, 0], [3, [["unseat", [0, Vector2.RIGHT, 9.0]]]], [1, 5, state, PackedVector3Array()], 7, "hello"]:
 		p.links[1].send("h", var_to_bytes(junk), true)
 	p.links[1].send("h", PackedByteArray([1, 2, 3, 4, 5, 6, 7, 8, 9]), true)
 	p.run(0.5)

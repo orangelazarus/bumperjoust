@@ -113,10 +113,10 @@ func _start_retreat(car: Car) -> void:
 		if score > best:
 			best = score
 			_goal = p
-	# Out of jumps: fetch one on the way, if that is not far.
-	if car.jumps == 0:
+	# Out of jumps or blocks: fetch one on the way, if that is not far.
+	if car.jumps == 0 or car.blocks == 0:
 		for k in car.map.pickups:
-			if k.wait <= 0.0 and k.pos.distance_to(car.pos) < 18.0 and k.pos.distance_to(target.pos) > 6.0:
+			if (car.blocks if k.block else car.jumps) == 0 and k.wait <= 0.0 and k.pos.distance_to(car.pos) < 18.0 and k.pos.distance_to(target.pos) > 6.0:
 				_goal = k.pos
 				_timer = 4.0
 				break
@@ -144,7 +144,7 @@ func _dodge(car: Car, cars: Array[Car], dt: float) -> void:
 			var can_jump := car.jumps > 0 and car.grounded and not car.wrecked() and absf(c.y - car.y) < 0.8 and c.lance_pitch < 0.15
 			if can_jump and randf() < level.jump:
 				car.jump = true
-			elif c.vel.dot(to_me.normalized()) >= closing * Rules.GUARD_FAIR and randf() < level.block:
+			elif car.blocks > 0 and c.vel.dot(to_me.normalized()) >= closing * Rules.GUARD_FAIR and randf() < level.block:
 				_block_in = maxf(0.0, arrives - randf_range(0.04, 0.2))
 			return
 

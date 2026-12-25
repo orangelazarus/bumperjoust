@@ -157,11 +157,15 @@ func _pickups(dt: float) -> void:
 			continue
 		var h := map.ground(k.pos)
 		for car in cars:
-			if car.alive() and car.jumps < Rules.JUMP_MAX and absf(car.y - h) < 1.5 and car.pos.distance_to(k.pos) < Rules.PICKUP_RADIUS:
-				car.jumps += 1
+			var room := car.blocks < Rules.BLOCK_MAX if k.block else car.jumps < Rules.JUMP_MAX
+			if car.alive() and room and absf(car.y - h) < 1.5 and car.pos.distance_to(k.pos) < Rules.PICKUP_RADIUS:
+				if k.block:
+					car.blocks += 1
+				else:
+					car.jumps += 1
 				k.wait = Rules.PICKUP_RESPAWN
 				_play("pickup", k.pos, 0.6)
-				_popup(_over(car), "+1 JUMP", Color(0.5, 1.0, 0.6), 0.9)
+				_popup(_over(car), "+1 BLOCK" if k.block else "+1 JUMP", Color(0.45, 0.8, 1.0) if k.block else Color(0.5, 1.0, 0.6), 0.9)
 				break
 
 

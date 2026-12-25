@@ -26,6 +26,7 @@ var y := 0.0
 var vy := 0.0
 var grounded := true
 var jumps := Rules.JUMP_START ## Jump points left.
+var blocks := Rules.BLOCK_START ## Blocks left.
 var heading := 0.0
 var yaw_vel := 0.0
 var lance_angle := 0.0
@@ -108,6 +109,7 @@ func reset(p_pos: Vector2, p_heading: float) -> void:
 	vy = 0.0
 	grounded = true
 	jumps = Rules.JUMP_START
+	blocks = Rules.BLOCK_START
 	jump = false
 	block = false
 	guard = 0.0
@@ -153,7 +155,8 @@ func integrate(dt: float) -> void:
 
 	guard = maxf(0.0, guard - dt)
 	guard_wait = maxf(0.0, guard_wait - dt)
-	if block and guard_wait <= 0.0 and alive():
+	if block and blocks > 0 and guard_wait <= 0.0 and alive():
+		blocks -= 1
 		guard = Rules.GUARD_TIME
 		guard_wait = Rules.GUARD_WAIT
 	block = false
@@ -289,12 +292,12 @@ func ease_from(old_pos: Vector2, old_heading: float, old_y: float) -> void:
 		_drift_y = 0.0
 
 
-const PACKED := 20
+const PACKED := 21
 
 func pack() -> PackedFloat32Array:
 	return PackedFloat32Array([pos.x, pos.y, vel.x, vel.y, heading, yaw_vel, lance_angle,
 		lance_cooldown, car_hp, rider_hp, throttle, steer, aim,
-		y, vy, lance_pitch, aim_pitch, jumps, guard, guard_wait])
+		y, vy, lance_pitch, aim_pitch, jumps, guard, guard_wait, blocks])
 
 
 func unpack(f: PackedFloat32Array, at: int) -> void:
@@ -316,6 +319,7 @@ func unpack(f: PackedFloat32Array, at: int) -> void:
 	jumps = int(f[at + 17])
 	guard = f[at + 18]
 	guard_wait = f[at + 19]
+	blocks = int(f[at + 20])
 	grounded = vy <= 0.0 and y <= map.ground(pos, y) + 0.02
 	jump = false
 	_jump_wait = 0.0
