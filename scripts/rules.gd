@@ -10,6 +10,9 @@ const BRAKE := 20.0
 const GRIP := 3.2            ## How fast sideways sliding is scrubbed off.
 const TURN_RATE := 2.5
 const WRECK_FRICTION := 5.0
+const HAYWIRE_POWER := 1.2   ## Engine of a broken car driving itself, against a healthy one.
+const HAYWIRE_HOP := 5.0      ## Speed of the odd hop.
+const WRECKED_TIME := 15.0   ## Nobody left with a working car: the judges step in after this.
 const HURT_POWER_LOSS := 0.25 ## Engine power lost as the car nears zero.
 
 # --- Height ---
@@ -50,6 +53,8 @@ const FACE_OFFSET := 0.3
 const FACE_DAMAGE := 1.4
 
 # --- Blocking ---
+const BLOCK_START := 1       ## Blocks at the start of a round. Raising the guard costs one, hit or miss.
+const BLOCK_MAX := 3
 # A block beats a lance, a ram beats a block, a lance beats a ram.
 const GUARD_TIME := 0.32     ## How long a raised guard lasts.
 const GUARD_WAIT := 1.1      ## From raising it until it can be raised again...
@@ -59,6 +64,8 @@ const PERFECT_ANGLE := 0.22  ## pointing this close to it (radians): all of it g
 const GUARD_ANGLE := 0.9     ## Pointing further off than this stops nothing.
 const GUARD_BEST := 0.85     ## Share stopped by an ordinary block that is on target...
 const GUARD_EDGE := 0.15     ## ...and by one that only just reaches.
+const GUARD_FAIR := 0.4      ## Works in full if the attacker brings this share of the closing
+                             ## speed. Less, and it weakens: you are running into the lance.
 const WRECK_GUARD := 0.5     ## A wreck is a turret already: half as much, never perfect.
 const LATE_GUARD := 0.08     ## Online: a remote player's block may arrive this late.
 
@@ -96,13 +103,15 @@ static func strike_damage(closing: float, offset: float, height := LANCE_HEIGHT)
 
 
 ## How much of a strike a guard stops: {share, perfect}. `error` is the angle
-## between the guard and where the strike comes from, `age` how long ago it went up.
-static func block(error: float, age: float, wreck: bool) -> Dictionary:
-	if error > GUARD_ANGLE:
+## between the guard and where the strike comes from, `age` how long ago it went
+## up, `brought` the share of the closing speed that is the attacker's own.
+static func block(error: float, age: float, wreck: bool, brought: float) -> Dictionary:
+	if error > GUARD_ANGLE or brought <= 0.0:
 		return {"share": 0.0, "perfect": false}
-	if error <= PERFECT_ANGLE and age <= PERFECT_TIME and not wreck:
+	if error <= PERFECT_ANGLE and age <= PERFECT_TIME and not wreck and brought >= GUARD_FAIR:
 		return {"share": 1.0, "perfect": true}
 	var share := remap(maxf(error, PERFECT_ANGLE), PERFECT_ANGLE, GUARD_ANGLE, GUARD_BEST, GUARD_EDGE)
+	share *= minf(1.0, brought / GUARD_FAIR)
 	return {"share": share * (WRECK_GUARD if wreck else 1.0), "perfect": false}
 
 

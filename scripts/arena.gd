@@ -272,10 +272,19 @@ func show_obstacles() -> void:
 	glow.emission_enabled = true
 	glow.emission = Color(0.1, 0.6, 0.15)
 	glow.emission_energy_multiplier = 0.5
+	var blue := glow.duplicate() as StandardMaterial3D
+	blue.albedo_color = Color(0.15, 0.55, 1.0)
+	blue.emission = Color(0.1, 0.4, 0.9)
 	for k in map.pickups:
 		var t := Node3D.new()
 		_props.add_child(t)
 		t.position = Vector3(k.pos.x, 1.0, k.pos.y)
+		_tokens.append(t)
+		if k.block:
+			# A round shield, standing on edge.
+			Car._mesh(t, _drum(0.75, 0.16), blue, Vector3.ZERO).rotation.x = PI / 2
+			Car._mesh(t, _drum(0.28, 0.34), cream, Vector3.ZERO).rotation.x = PI / 2
+			continue
 		# An arrow pointing up.
 		var head := CylinderMesh.new()
 		head.top_radius = 0.0
@@ -286,7 +295,6 @@ func show_obstacles() -> void:
 		var stem := BoxMesh.new()
 		stem.size = Vector3(0.36, 0.6, 0.36)
 		Car._mesh(t, stem, glow, Vector3(0, -0.2, 0)).rotation.y = PI / 4
-		_tokens.append(t)
 
 
 func _drum(radius: float, height: float) -> CylinderMesh:

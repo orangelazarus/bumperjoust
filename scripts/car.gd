@@ -26,6 +26,7 @@ var y := 0.0
 var vy := 0.0
 var grounded := true
 var jumps := Rules.JUMP_START ## Jump points left.
+var blocks := Rules.BLOCK_START ## Blocks left.
 var heading := 0.0
 var yaw_vel := 0.0
 var lance_angle := 0.0
@@ -49,6 +50,9 @@ var _fire: CPUParticles3D
 var _paint: StandardMaterial3D
 var _lift := 0.0
 var _jump_wait := 0.0
+var _fit := 0.0              ## Seconds left of what a broken car is doing now.
+var _fit_gas := 0.0
+var _fit_steer := 0.0
 var _shield: Node3D
 var _shield_mat: StandardMaterial3D
 var _flash := 0.0
@@ -108,6 +112,8 @@ func reset(p_pos: Vector2, p_heading: float) -> void:
 	vy = 0.0
 	grounded = true
 	jumps = Rules.JUMP_START
+	blocks = Rules.BLOCK_START
+	_fit = 0.0
 	jump = false
 	block = false
 	guard = 0.0
@@ -153,7 +159,8 @@ func integrate(dt: float) -> void:
 
 	guard = maxf(0.0, guard - dt)
 	guard_wait = maxf(0.0, guard_wait - dt)
-	if block and guard_wait <= 0.0 and alive():
+	if block and blocks > 0 and guard_wait <= 0.0 and alive():
+		blocks -= 1
 		guard = Rules.GUARD_TIME
 		guard_wait = Rules.GUARD_WAIT
 	block = false
@@ -170,8 +177,8 @@ func integrate(dt: float) -> void:
 		# Nothing to push against: only a little steering in the air.
 		if alive() and not wrecked():
 			yaw_vel = lerpf(yaw_vel, steer * Rules.TURN_RATE * 0.6, 1.0 - exp(-3.0 * dt))
-	elif wrecked() or not alive():
-		# Dead weight: it can be shoved around, but it cannot drive.
+	elif (wrecked() or not alive()) and throttle == 0.0:
+		# Dead weight: it can be shoved around.
 		vel = vel.move_toward(Vector2.ZERO, Rules.WRECK_FRICTION * dt)
 		yaw_vel = move_toward(yaw_vel, 0.0, 4.0 * dt)
 	else:
@@ -180,6 +187,8 @@ func integrate(dt: float) -> void:
 		var vf := vel.dot(fwd)
 		var vs := vel.dot(side)
 		var power := Rules.ACCEL * (1.0 - Rules.HURT_POWER_LOSS * (1.0 - car_hp / Rules.MAX_HP))
+		if wrecked():
+			power = Rules.ACCEL * Rules.HAYWIRE_POWER
 		if throttle * vf < 0.0:
 			vf += throttle * Rules.BRAKE * dt
 		else:
@@ -193,6 +202,35 @@ func integrate(dt: float) -> void:
 
 	heading = wrapf(heading + yaw_vel * dt, -PI, PI)
 	pos += vel * dt
+
+
+## A broken car drives itself, whoever is or is not in it: it bolts, reverses,
+## spins, stalls and hops. Returns true when it starts something new.
+func haywire(dt: float) -> bool:
+	_fit -= dt
+	var fresh := _fit <= 0.0
+	if fresh:
+		var roll := randf()
+		_fit_steer = randf_range(-1.3, 1.3)
+		if roll < 0.5:
+			_fit_gas = 1.0
+			_fit = randf_range(0.7, 1.8)
+		elif roll < 0.65:
+			_fit_gas = -1.0
+			_fit = randf_range(0.4, 0.9)
+		elif roll < 0.88:
+			_fit_gas = 0.6
+			_fit_steer = 2.2 if randf() < 0.5 else -2.2
+			_fit = randf_range(0.5, 1.4)
+		else:
+			_fit_gas = 0.0
+			_fit = randf_range(0.15, 0.4)
+		if grounded and randf() < 0.2:
+			vy = Rules.HAYWIRE_HOP
+			grounded = false
+	throttle = _fit_gas
+	steer = _fit_steer
+	return fresh
 
 
 ## Falls, lands, and follows ramps. Returns the speed of a landing, else 0.
@@ -240,10 +278,10 @@ func hurt_rider(amount: float) -> void:
 
 
 ## What my guard does to a strike travelling along `dir`; see Rules.block().
-func guard_against(dir: Vector3) -> Dictionary:
+func guard_against(dir: Vector3, brought: float) -> Dictionary:
 	if guard <= 0.0 or not alive():
 		return {"share": 0.0, "perfect": false}
-	return Rules.block(lance_dir3().angle_to(-dir), Rules.GUARD_TIME - guard, wrecked())
+	return Rules.block(lance_dir3().angle_to(-dir), Rules.GUARD_TIME - guard, wrecked(), brought)
 
 
 ## The guard stopped something: it is ready again sooner.
@@ -289,12 +327,12 @@ func ease_from(old_pos: Vector2, old_heading: float, old_y: float) -> void:
 		_drift_y = 0.0
 
 
-const PACKED := 20
+const PACKED := 21
 
 func pack() -> PackedFloat32Array:
 	return PackedFloat32Array([pos.x, pos.y, vel.x, vel.y, heading, yaw_vel, lance_angle,
 		lance_cooldown, car_hp, rider_hp, throttle, steer, aim,
-		y, vy, lance_pitch, aim_pitch, jumps, guard, guard_wait])
+		y, vy, lance_pitch, aim_pitch, jumps, guard, guard_wait, blocks])
 
 
 func unpack(f: PackedFloat32Array, at: int) -> void:
@@ -316,6 +354,7 @@ func unpack(f: PackedFloat32Array, at: int) -> void:
 	jumps = int(f[at + 17])
 	guard = f[at + 18]
 	guard_wait = f[at + 19]
+	blocks = int(f[at + 20])
 	grounded = vy <= 0.0 and y <= map.ground(pos, y) + 0.02
 	jump = false
 	_jump_wait = 0.0

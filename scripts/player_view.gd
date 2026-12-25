@@ -233,17 +233,20 @@ class Hud extends Control:
 			draw_colored_polygon(PackedVector2Array([tip, tip + Vector2(10, 18), tip + Vector2(-10, 18)]), Color(0.5, 1.0, 0.6) if has else Color(1, 1, 1, 0.15))
 		_label(Vector2(196, h - 106), "BLOCK", 14, Color.WHITE)
 		var ready := 1.0 - car.guard_wait / Rules.GUARD_WAIT
-		draw_circle(Vector2(264, h - 111), 9, Color(1, 1, 1, 0.15))
-		draw_circle(Vector2(264, h - 111), 9 * ready, Color(0.45, 0.8, 1.0) if ready >= 1.0 else Color(0.45, 0.8, 1.0, 0.45))
+		for k in Rules.BLOCK_MAX:
+			var spot := Vector2(258 + k * 20, h - 111)
+			draw_circle(spot, 8, Color(1, 1, 1, 0.15))
+			if k < car.blocks:
+				draw_circle(spot, 8 * ready, Color(0.45, 0.8, 1.0, 1.0 if ready >= 1.0 else 0.45))
 		if DisplayServer.is_touchscreen_available() and view.look_enabled:
 			var spot := view.block_button()
-			draw_circle(spot, BLOCK_SIZE, Color(0.45, 0.8, 1.0, 0.35 if ready >= 1.0 else 0.12))
+			draw_circle(spot, BLOCK_SIZE, Color(0.45, 0.8, 1.0, 0.35 if ready >= 1.0 and car.blocks > 0 else 0.12))
 			_centered(spot + Vector2(0, 6), "BLOCK", 16, Color.WHITE)
 		_bar(Rect2(92, h - 98, 214, 20), "RIDER", car.rider_hp, _ghost.x, Color(0.95, 0.27, 0.3))
 		_bar(Rect2(92, h - 68, 214, 20), "CAR", car.car_hp, _ghost.y, Color(0.3, 0.72, 0.95))
 		var state := "%2d m/s" % roundi(car.vel.length())
 		if car.alive() and car.wrecked():
-			state = "WRECKED - AIM YOUR LANCE!"
+			state = "OUT OF CONTROL - AIM YOUR LANCE!"
 		elif not car.alive():
 			state = "UNSEATED"
 		_label(Vector2(36, h - 28), state, 16, Color(1, 0.85, 0.45))

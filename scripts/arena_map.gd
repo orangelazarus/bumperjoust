@@ -66,6 +66,7 @@ class Solid extends RefCounted:
 
 class Pickup extends RefCounted:
 	var pos: Vector2
+	var block := false       ## Gives a block instead of a jump.
 	var wait := 0.0          ## Seconds until it is back; 0 = there.
 
 
@@ -215,11 +216,21 @@ func _scatter_pickups(rng: RandomNumberGenerator, area: float) -> void:
 					_add_pickup(p)
 					_add_pickup(-p)
 					break
+	# Blocks lie well away from the walls, so nobody can sit in a corner on one.
+	for i in 1 + roundi(area / 3500.0):
+		for attempt in 60:
+			var p := Vector2(rng.randf_range(-half_x, half_x), rng.randf_range(-half_z, half_z))
+			if clamp_inside(p, 9.0) == p and p.length() > 4.0 and _off_solids(p, 2.0) and push_out(p, 2.0) == p:
+				if pickups.all(func(q: Pickup) -> bool: return q.pos.distance_to(p) > 6.0):
+					_add_pickup(p, true)
+					_add_pickup(-p, true)
+					break
 
 
-func _add_pickup(p: Vector2) -> void:
+func _add_pickup(p: Vector2, block := false) -> void:
 	var k := Pickup.new()
 	k.pos = p
+	k.block = block
 	pickups.append(k)
 
 

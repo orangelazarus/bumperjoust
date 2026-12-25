@@ -13,7 +13,7 @@ const TICK := 1.0 / 120.0
 const SNAPSHOT_EVERY := 4    ## 30 a second.
 const INPUT_EVERY := 2
 const MAX_REPLAY := 48       ## Ticks; beyond 400 ms prediction is just guessing.
-const RULES := 3               ## Raise when old and new versions could not play together.
+const RULES := 4               ## Raise when old and new versions could not play together.
 const CPU_NAMES: Array[String] = ["Lady Crash", "Baron Bump", "Dame Dodgem"]
 const FILL_AFTER := 40.0     ## Seconds before absent players are played by the CPU.
 
@@ -149,9 +149,9 @@ func _round_message() -> Array:
 	var o := PackedFloat32Array()
 	for x in game.map.obstacles:
 		o.append_array([x.kind, x.pos.x, x.pos.y, x.radius])
-	var k := PackedVector2Array()
+	var k := PackedVector3Array()
 	for x in game.map.pickups:
-		k.append(x.pos)
+		k.append(Vector3(x.pos.x, x.pos.y, float(x.block)))
 	return [Msg.ROUND, game.round_no, o, k]
 
 
@@ -169,8 +169,14 @@ func _client_tick(dt: float) -> void:
 		return
 	_tick += 1
 	var mine := game.cars[_me]
+	var gas := mine.throttle
+	var wheel := mine.steer
 	if mine.alive():
 		mine.driver.think(mine, game.cars, dt)
+	if mine.wrecked():
+		# It drives itself; the host says how.
+		mine.throttle = gas
+		mine.steer = wheel
 	if mine.jump:
 		_jump_count += 1
 		_jump_tick = _tick
@@ -227,8 +233,9 @@ func _apply_snapshot(m: Array) -> void:
 	for t in range(_tick - behind + 1, _tick + 1):
 		if _history.has(t):
 			var h: Array = _history[t]
-			mine.throttle = h[0]
-			mine.steer = h[1]
+			if not mine.wrecked():
+				mine.throttle = h[0]
+				mine.steer = h[1]
 			mine.aim = h[2]
 			mine.aim_pitch = h[3]
 		mine.jump = t == jump_at
@@ -293,7 +300,7 @@ func _on_packet(from: String, data: PackedByteArray) -> void:
 		Msg.START:
 			_follow(m)
 		Msg.ROUND:
-			if game and m.size() == 4 and m[2] is PackedFloat32Array and m[3] is PackedVector2Array:
+			if game and m.size() == 4 and m[2] is PackedFloat32Array and m[3] is PackedVector3Array:
 				_follow_round(m[1], m[2], m[3])
 		Msg.SNAPSHOT:
 			if game:
@@ -323,7 +330,7 @@ func _follow(m: Array) -> void:
 	ready_to_play.emit({"arena": arena, "clutter": clutter, "me": _seat(my_id), "names": _names()})
 
 
-func _follow_round(number: int, o: PackedFloat32Array, spots: PackedVector2Array) -> void:
+func _follow_round(number: int, o: PackedFloat32Array, spots: PackedVector3Array) -> void:
 	var list: Array[ArenaMap.Obstacle] = []
 	for i in range(0, o.size() - 3, 4):
 		var x := ArenaMap.Obstacle.new()
@@ -335,7 +342,8 @@ func _follow_round(number: int, o: PackedFloat32Array, spots: PackedVector2Array
 	var pickups: Array[ArenaMap.Pickup] = []
 	for p in spots:
 		var k := ArenaMap.Pickup.new()
-		k.pos = p
+		k.pos = Vector2(p.x, p.y)
+		k.block = p.z > 0.5
 		pickups.append(k)
 	game.follow_round(number, list, pickups)
 

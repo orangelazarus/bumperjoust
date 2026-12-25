@@ -31,6 +31,7 @@ var ping_ms := -1
 var _hitstop := 0.0
 var _toughness := 1.0
 var _count := 0
+var haywire := true          ## Broken cars drive themselves.
 var _stalemate := 0.0
 var _late: Array[Dictionary] = []  ## Strikes waiting for a remote player's block.
 
@@ -100,9 +101,12 @@ func step(dt: float) -> void:
 	for car in cars:
 		if car.alive():
 			car.driver.think(car, cars, dt)
-		if phase == Phase.COUNTDOWN or not car.alive():
+		if phase == Phase.COUNTDOWN or not car.alive() or car.wrecked():
 			car.throttle = 0.0
 			car.steer = 0.0
+		if car.wrecked() and haywire and car.haywire(dt):
+			_play("zap", car.pos, 0.4)
+			_sparks(Vector3(car.pos.x, car.y + 0.7, car.pos.y), 10)
 		_move(car, dt)
 	_pickups(dt)
 	_settle_late(dt)
@@ -120,7 +124,7 @@ func step(dt: float) -> void:
 ## Takes the inputs already on the cars.
 func advance(dt: float) -> void:
 	for car in cars:
-		if phase == Phase.COUNTDOWN or not car.alive():
+		if phase == Phase.COUNTDOWN or not (car.alive() or car.wrecked()):
 			car.throttle = 0.0
 			car.steer = 0.0
 		_move(car, dt)
@@ -157,11 +161,15 @@ func _pickups(dt: float) -> void:
 			continue
 		var h := map.ground(k.pos)
 		for car in cars:
-			if car.alive() and car.jumps < Rules.JUMP_MAX and absf(car.y - h) < 1.5 and car.pos.distance_to(k.pos) < Rules.PICKUP_RADIUS:
-				car.jumps += 1
+			var room := car.blocks < Rules.BLOCK_MAX if k.block else car.jumps < Rules.JUMP_MAX
+			if car.alive() and room and absf(car.y - h) < 1.5 and car.pos.distance_to(k.pos) < Rules.PICKUP_RADIUS:
+				if k.block:
+					car.blocks += 1
+				else:
+					car.jumps += 1
 				k.wait = Rules.PICKUP_RESPAWN
 				_play("pickup", k.pos, 0.6)
-				_popup(_over(car), "+1 JUMP", Color(0.5, 1.0, 0.6), 0.9)
+				_popup(_over(car), "+1 BLOCK" if k.block else "+1 JUMP", Color(0.45, 0.8, 1.0) if k.block else Color(0.5, 1.0, 0.6), 0.9)
 				break
 
 
@@ -293,7 +301,8 @@ func _lances() -> void:
 				if closing > Rules.STRIKE_MIN_SPEED:
 					var touch := _contact(a, b)
 					if not touch.is_empty():
-						strikes.append({"a": a, "b": b, "dir": dir, "closing": closing, "offset": touch.offset, "height": touch.height, "wreck": a.wrecked()})
+						strikes.append({"a": a, "b": b, "dir": dir, "closing": closing, "offset": touch.offset, "height": touch.height, "wreck": a.wrecked(),
+							"brought": clampf(a.vel3().dot(dir) / closing, 0.0, 1.0)})
 						break
 			var rel := b.pos - a.pos
 			var along := rel.dot(flat)
@@ -311,7 +320,7 @@ func _lances() -> void:
 			s.left = Rules.LATE_GUARD
 			_late.append(s)
 		else:
-			_apply_strike(s.a, s.b, s.dir, s.closing, s.offset, s.height, s.wreck)
+			_apply_strike(s.a, s.b, s.dir, s.closing, s.offset, s.height, s.wreck, s.brought)
 
 
 func _settle_late(dt: float) -> void:
@@ -320,10 +329,10 @@ func _settle_late(dt: float) -> void:
 		if s.left <= 0.0 or s.b.guard > 0.0:
 			_late.erase(s)
 			if phase == Phase.FIGHT and s.b.alive():
-				_apply_strike(s.a, s.b, s.dir, s.closing, s.offset, s.height, s.wreck)
+				_apply_strike(s.a, s.b, s.dir, s.closing, s.offset, s.height, s.wreck, s.brought)
 
 
-func _apply_strike(a: Car, b: Car, dir3: Vector3, closing: float, offset: float, height: float, from_wreck: bool) -> void:
+func _apply_strike(a: Car, b: Car, dir3: Vector3, closing: float, offset: float, height: float, from_wreck: bool, brought: float) -> void:
 	var dir := Vector2(dir3.x, dir3.z)
 	var fall := b.vy - a.vy
 	var dmg := Rules.strike_damage(closing, offset, height)
@@ -331,10 +340,14 @@ func _apply_strike(a: Car, b: Car, dir3: Vector3, closing: float, offset: float,
 	if from_wreck:
 		dmg.rider *= Rules.WRECK_LANCE_DAMAGE
 		dmg.car *= Rules.WRECK_LANCE_DAMAGE
-	var held := b.guard_against(dir3)
+	var held := b.guard_against(dir3, brought)
+	var ran_into := brought < Rules.GUARD_FAIR and b.guard > 0.0
 	if held.share > 0.0:
 		_fx("guarded", [cars.find(b), held.perfect])
 	if held.perfect:
+		# Only what the attacker brought goes back, not the blocker's own speed.
+		dmg.rider *= brought
+		dmg.car *= brought
 		_throw_back(a, b, dir, closing, dmg)
 		return
 	dmg.rider *= 1.0 - held.share
@@ -365,7 +378,9 @@ func _apply_strike(a: Car, b: Car, dir3: Vector3, closing: float, offset: float,
 		_play("crunch", at, power)
 	_sparks(Vector3(at.x, b.y + clampf(height, 0.3, Rules.BODY_TOP), at.y), int(12 + 40 * power))
 	var label := "%d" % roundi(dmg.rider if clean else dmg.car)
-	if held.share > 0.0:
+	if ran_into:
+		label = "RAN INTO IT! " + label
+	elif held.share > 0.0:
 		label = "BLOCKED %d%%  %s" % [roundi(held.share * 100.0), label]
 	elif clean and fall > 6.0 and dir3.y < -0.25:
 		label = "FROM ABOVE! " + label
@@ -497,18 +512,18 @@ func _after_damage(car: Car, was_alive: bool, was_wrecked: bool, dir: Vector2, s
 
 func _check_round(dt: float) -> void:
 	var standing: Array[Car] = []
-	var frozen := true
+	var all_wrecked := true
 	for c in cars:
 		if c.alive():
 			standing.append(c)
-			if not c.wrecked() or c.vel.length() > 0.3:
-				frozen = false
+			if not c.wrecked():
+				all_wrecked = false
 	if standing.size() <= 1:
 		_end_round(standing[0] if standing.size() == 1 else null, "")
 		return
-	# Nobody can drive any more, so no lance can land: the judges decide.
-	_stalemate = _stalemate + dt if frozen else 0.0
-	if _stalemate > 1.5 or clock <= 0.0:
+	# Nobody is in control any more: a last bit of chaos, then the judges decide.
+	_stalemate = _stalemate + dt if all_wrecked else 0.0
+	if _stalemate > Rules.WRECKED_TIME or clock <= 0.0:
 		standing.sort_custom(func(x: Car, y: Car) -> bool: return x.rider_hp > y.rider_hp)
 		var tie := standing[0].rider_hp - standing[1].rider_hp < 0.5
 		_end_round(null if tie else standing[0], "TIME! " if clock <= 0.0 else "ALL WRECKED! ")

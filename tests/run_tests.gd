@@ -11,6 +11,7 @@ func _initialize() -> void:
 	if parts.is_empty() or "rules" in parts:
 		_test_rules()
 		_test_wreck()
+		_test_haywire()
 		_test_ram()
 		_test_stalemate()
 		_test_vertical()
@@ -59,7 +60,9 @@ func duel() -> JoustMatch:
 	var m := JoustMatch.new(ArenaMap.flat())
 	m.add_car(Car.new("A", Color.RED), Dummy.new())
 	m.add_car(Car.new("B", Color.BLUE), Dummy.new())
+	m.haywire = false  # Has its own test; the others need a wreck to hold still.
 	m.start_round()
+	m.map.pickups.clear()
 	m.phase = JoustMatch.Phase.FIGHT
 	return m
 
@@ -99,7 +102,7 @@ func _test_wreck() -> void:
 	m.cars[1].car_hp = 0
 	(m.cars[1].driver as Dummy).gas = 1.0
 	run(m, 1.0)
-	check(m.cars[1].pos.is_equal_approx(Vector2(4, 0)), "wreck cannot drive")
+	check(m.cars[1].pos.is_equal_approx(Vector2(4, 0)), "its driver has no control over a wreck")
 	m.cars[1].aim = PI / 2
 	run(m, 2.5)
 	check(absf(angle_difference(m.cars[1].lance_angle, PI / 2)) < 0.01, "wreck can still aim")
@@ -126,6 +129,40 @@ func _test_wreck() -> void:
 	m.free()
 
 
+func _test_haywire() -> void:
+	print("broken cars go haywire")
+	for rider: String in ["alive", "dead"]:
+		var m := duel()
+		m.add_car(Car.new("C", Color.GREEN), Dummy.new())
+		m.haywire = true
+		m.start_round()
+		m.phase = JoustMatch.Phase.FIGHT
+		place(m, 24, 0, 0)
+		m.cars[2].reset(Vector2(0, 18), 0.0)
+		m.cars[1].car_hp = 0
+		if rider == "dead":
+			m.cars[1].rider_hp = 0
+		var went := 0.0
+		var turned := 0.0
+		var inside := true
+		for i in 120 * 10:
+			var was := m.cars[1].pos
+			var facing := m.cars[1].heading
+			m.step(1.0 / 120)
+			went += was.distance_to(m.cars[1].pos)
+			turned += absf(angle_difference(facing, m.cars[1].heading))
+			inside = inside and m.map.clamp_inside(m.cars[1].pos, 0.5) == m.cars[1].pos
+		check(went > 20.0 and turned > 4.0 and inside, "rider %s: it drives itself (%.0f m, %.0f turns in 10 s)" % [rider, went, turned / TAU])
+		m.free()
+	var still := duel()
+	still.haywire = true
+	place(still, 20, 0, 0)
+	still.cars[1].rider_hp = 0
+	run(still, 1.0)
+	check(still.cars[1].vel == Vector2.ZERO, "a car that still works stops when its rider is gone")
+	still.free()
+
+
 func _test_ram() -> void:
 	print("ram")
 	var m := duel()
@@ -146,7 +183,9 @@ func _test_stalemate() -> void:
 	for c in m.cars:
 		c.car_hp = 0
 	m.cars[1].rider_hp = 40
-	run(m, 3)
+	run(m, Rules.WRECKED_TIME - 1.0)
+	check(m.scores[0] == 0, "both wrecked: a while to settle it themselves")
+	run(m, 1.5)
 	check(m.scores[0] == 1, "both wrecked: healthier rider wins")
 	m.free()
 
@@ -285,6 +324,19 @@ func _test_pickups() -> void:
 	check(m.cars[0].jumps == Rules.JUMP_START + 2, "it comes back")
 	run(m, Rules.PICKUP_RESPAWN + 0.1)
 	check(m.cars[0].jumps == Rules.JUMP_MAX and k.wait == 0.0, "a full car leaves it for others")
+	for arena in ArenaMap.ARENAS.size():
+		var l := ArenaMap.new(arena, 1)
+		var rng := RandomNumberGenerator.new()
+		for i in 20:
+			rng.seed = i
+			l.scatter(rng)
+			var shields := l.pickups.filter(func(q: ArenaMap.Pickup) -> bool: return q.block)
+			if shields.size() < 2 or shields.any(func(q: ArenaMap.Pickup) -> bool: return l.clamp_inside(q.pos, 8.9) != q.pos):
+				check(false, "arena %d, layout %d: shields to fetch, away from the walls" % [arena, i])
+	var s: ArenaMap.Pickup = m.map.pickups.filter(func(q: ArenaMap.Pickup) -> bool: return q.block)[0]
+	m.cars[0].reset(s.pos, 0.0)
+	run(m, 0.1)
+	check(m.cars[0].blocks == Rules.BLOCK_START + 1 and m.cars[0].jumps == Rules.JUMP_START, "a shield gives a block, not a jump")
 	m.free()
 
 
@@ -488,6 +540,9 @@ func _test_net(delay: float, loss: float) -> void:
 	var fix := [0.0, 0.0, 0]
 	var agree := [0, 0]
 	p.run(90.0, func() -> void:
+		# A round can outlast this test: cut a long first one short.
+		if p.host.game.round_no == 1 and p.host.game.phase == JoustMatch.Phase.FIGHT and p.host.game.clock < 40.0:
+			p.host.game.clock = 0.0
 		var c := p.client.game.cars[1]
 		fix[0] += c.shown_pos().distance_to(c.pos)
 		fix[1] = maxf(fix[1], c.shown_pos().distance_to(c.pos))
@@ -499,11 +554,29 @@ func _test_net(delay: float, loss: float) -> void:
 	check(fix[0] / fix[2] < 0.35, "own car runs smoothly")
 	check(p.host.game.round_no > 1 and agree[0] > agree[1] * 0.95, "rounds stay in step")
 	check(p.host.game.cars[1].rider_hp < 100 or p.host.game.scores != [0, 0], "fighting happens")
+	# Their own car breaks: the host drives it from now on.
+	fix[0] = 0.0
+	fix[2] = 0
+	var went := [0.0, p.host.game.cars[1].pos]
+	p.run(10.0, func() -> void:
+		if p.host.game.phase != JoustMatch.Phase.FIGHT:
+			return
+		p.host.game.cars[0].rider_hp = 100.0
+		p.host.game.cars[1].rider_hp = 100.0
+		p.host.game.cars[1].car_hp = 0.0
+		var c := p.client.game.cars[1]
+		fix[0] += c.shown_pos().distance_to(c.pos)
+		fix[2] += 1
+		went[0] += p.host.game.cars[1].pos.distance_to(went[1])
+		went[1] = p.host.game.cars[1].pos)
+	print("  own car broken: average hidden correction %.2f m over %.0f m" % [fix[0] / maxi(fix[2], 1), went[0]])
+	check(went[0] > 10.0 and fix[0] / maxi(fix[2], 1) < 0.5, "a broken car runs smoothly too")
 	# Stop everything and let the last packets land: both sides must match.
 	for l in p.links:
 		l.loss = 0.0
 	var worst := [0.0]
 	p.host.game.phase = JoustMatch.Phase.MATCH_END
+	p.host.game.haywire = false
 	for c in p.host.game.cars:
 		c.car_hp = 0.0
 	p.run(5.0)
@@ -546,9 +619,9 @@ func _test_net_jumps() -> void:
 
 ## Lance-first charge at someone who raises their guard `early` seconds before
 ## the hit, facing `off` radians away from it. Returns [attacker lost, defender lost].
-func parry(early: float, off: float, wreck := false, speed := 14.0) -> Array:
+func parry(early: float, off: float, wreck := false, speed := 14.0, mine := 0.0) -> Array:
 	var m := duel()
-	place(m, 16, speed, 0)
+	place(m, 16 if mine == 0.0 else 8, speed, mine)
 	var b := m.cars[1]
 	b.lance_angle = PI + off
 	b.aim = PI + off
@@ -556,9 +629,11 @@ func parry(early: float, off: float, wreck := false, speed := 14.0) -> Array:
 		b.car_hp = 0
 	b.lance_cooldown = 9.0  # Only the block is being tested.
 	var done := false
-	while m.cars[0].lance_cooldown == 0.0 and m.cars[0].pos.x < b.pos.x - 1.0:
+	for i in 600:
+		if m.cars[0].lance_cooldown > 0.0 or m.cars[0].pos.x >= b.pos.x - 1.0:
+			break
 		var gap := b.pos.x - m.cars[0].pos.x - Rules.LANCE_LENGTH - Rules.CAR_RADIUS
-		if not done and gap / m.cars[0].vel.x < early:
+		if not done and gap / (m.cars[0].vel.x - b.vel.x) < early:
 			b.block = true
 			done = true
 		m.step(1.0 / 120)
@@ -583,15 +658,33 @@ func _test_block() -> void:
 	var wreck := parry(0.08, 0.0, true)
 	check(wreck[0] == 0 and wreck[1] > open[1] * 0.5 and wreck[1] < open[1] * 0.65, "a wreck blocks by less than half and sends nothing back")
 
+	# Whose speed is it? Here the blocker drives at the lance too.
+	var into := parry(0.08, 0.0, false, 0.0, 14.0)
+	var into_open := parry(-1.0, 0.0, false, 0.0, 14.0)
+	check(into[0] == 0 and into[1] > 10 and is_equal_approx(into[1], into_open[1]), "driving into a lance that stands still: a block does nothing %s" % [into])
+	var mostly := parry(0.08, 0.0, false, 3.0, 12.0)
+	var mostly_open := parry(-1.0, 0.0, false, 3.0, 12.0)
+	check(mostly[0] == 0 and mostly[1] > mostly_open[1] * 0.4 and mostly[1] < mostly_open[1], "mostly my own speed: a weak block, nothing back %s of %.0f" % [mostly, mostly_open[1]])
+	var both := parry(0.08, 0.0, false, 9.0, 9.0)
+	var both_open := parry(-1.0, 0.0, false, 9.0, 9.0)
+	check(both[1] == 0 and absf(both[0] / both_open[1] - 0.5) < 0.1, "charging each other: perfect, and their half goes back %s of %.0f" % [both, both_open[1]])
+
 	var m := duel()
 	place(m, 30, 0, 0)
 	var up := 0
+	m.cars[0].blocks = 3
 	for i in 240:
 		m.cars[0].block = true
 		var was := m.cars[0].guard
 		m.step(1.0 / 120)
 		up += int(m.cars[0].guard > was)
 	check(up == 2, "holding or mashing it gives one guard per %.1f s" % Rules.GUARD_WAIT)
+	check(m.cars[0].blocks == 1, "each one costs a block")
+	m.cars[0].blocks = 0
+	run(m, 1.5)
+	m.cars[0].block = true
+	run(m, 0.1)
+	check(m.cars[0].guard == 0.0, "no blocks left, no guard")
 	# Guard up, lance on target, plenty of speed: no strike until it drops.
 	place(m, 5.8, 10, 0)
 	m.cars[1].lance_angle = PI / 2
@@ -685,7 +778,7 @@ func _test_net_abuse() -> void:
 	var before := p.host.game.cars[1].rider_hp
 	var state := PackedFloat32Array()
 	state.resize(Car.PACKED * 2)
-	for junk: Variant in [[], ["x"], [4], [4, NAN, NAN, NAN, NAN, NAN, NAN, NAN], [4, "a", [], {}, null, 1, 1, 1], [4, 1e6, 1, 1, 1, 1, 1], [2, 9999, 1, 0, 1, 0, 0, [3, 3], state, 0, 0], [3, [["unseat", [0, Vector2.RIGHT, 9.0]]]], [1, 5, state, PackedVector2Array()], 7, "hello"]:
+	for junk: Variant in [[], ["x"], [4], [4, NAN, NAN, NAN, NAN, NAN, NAN, NAN], [4, "a", [], {}, null, 1, 1, 1], [4, 1e6, 1, 1, 1, 1, 1], [2, 9999, 1, 0, 1, 0, 0, [3, 3], state, 0, 0], [3, [["unseat", [0, Vector2.RIGHT, 9.0]]]], [1, 5, state, PackedVector3Array()], 7, "hello"]:
 		p.links[1].send("h", var_to_bytes(junk), true)
 	p.links[1].send("h", PackedByteArray([1, 2, 3, 4, 5, 6, 7, 8, 9]), true)
 	p.run(0.5)
