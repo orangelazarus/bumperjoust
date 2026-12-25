@@ -214,6 +214,14 @@ func _obstacles(car: Car) -> void:
 		if d.length_squared() >= reach * reach:
 			continue
 		var out := d.normalized() if d.length() > 0.001 else Vector2.RIGHT
+		if o.kind == ArenaMap.Kind.BUMPER and not car.grounded and car.vy < -1.0 and car.y > o.top() - 0.6 and d.length() < o.radius + Rules.CAR_RADIUS * 0.7:
+			# Came down on top of it: up again, higher.
+			car.y = o.top()
+			car.vy = Rules.BUMPER_LIFT
+			if car.vel.length() < Rules.BUMPER_SLIDE:
+				car.vel = (car.vel.normalized() if car.vel.length() > 0.5 else out) * Rules.BUMPER_SLIDE
+			_play("boing", o.pos, 1.0)
+			continue
 		car.pos = o.pos + out * reach
 		var into := -car.vel.dot(out)
 		if into <= 0.0:

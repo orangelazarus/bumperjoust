@@ -18,6 +18,7 @@ func _initialize() -> void:
 		_test_decks()
 		_test_pickups()
 		_test_block()
+		_test_bouncer()
 	if parts.is_empty() or "ai2" in parts:
 		_test_ai_rounds(2)
 	if parts.is_empty() or "net" in parts:
@@ -337,6 +338,79 @@ func _test_pickups() -> void:
 	m.cars[0].reset(s.pos, 0.0)
 	run(m, 0.1)
 	check(m.cars[0].blocks == Rules.BLOCK_START + 1 and m.cars[0].jumps == Rules.JUMP_START, "a shield gives a block, not a jump")
+	m.free()
+
+
+func _test_bouncer() -> void:
+	print("bouncing off a pinball bumper")
+	var hurt := {}
+	for bouncer: bool in [false, true]:
+		var m := duel()
+		var o := ArenaMap.Obstacle.new()
+		o.kind = ArenaMap.Kind.BUMPER
+		o.radius = 1.2
+		o.pos = Vector2(-20, 0)
+		m.map.obstacles.clear()
+		if bouncer:
+			m.map.obstacles.append(o)
+		# Jump at it with a run-up, lance out of the way.
+		var a := m.cars[0]
+		a.reset(o.pos - Vector2(6, 0), 0.0)
+		a.vel = Vector2(9, 0)
+		a.lance_angle = PI
+		a.aim = PI
+		m.cars[1].reset(Vector2(30, 20), 0.0)
+		a.jump = true
+		var peak := 0.0
+		var bounces := 0
+		var fall := 0.0
+		for i in 120 * 4:
+			var was := a.vy
+			m.step(1.0 / 120)
+			peak = maxf(peak, a.y)
+			bounces += int(was < 0.0 and a.vy > 10.0)
+			fall = minf(fall, a.vy)
+		check((peak > 5.0 and bounces == 1) if bouncer else peak < 2.3, "%s: %.1f m high" % ["bouncer" if bouncer else "plain jump", peak])
+		# The same run at somebody standing further on: the best hit from any distance.
+		for stab: bool in [false, true]:
+			var best := 0.0
+			for step in 40:
+				m.clock = 60.0  # Many runs, one round.
+				var b := m.cars[1]
+				b.reset(o.pos + Vector2(3.0 + step * 0.4, 0), 0.0)
+				b.lance_cooldown = 9.0
+				a.reset(o.pos - Vector2(6, 0), 0.0)
+				a.vel = Vector2(9, 0)
+				a.lance_angle = PI
+				a.aim = PI
+				a.jump = true
+				for i in 360:
+					m.step(1.0 / 120)
+					if stab and a.pos.x > o.pos.x + (0.0 if bouncer else -4.0) and a.vy < 6.0:
+						a.lance_angle = 0.0
+						a.aim = 0.0
+						a.lance_pitch = Rules.PITCH_DOWN
+						a.aim_pitch = Rules.PITCH_DOWN
+					if b.car_hp + b.rider_hp < 200.0 or (a.grounded and i > 30):
+						break
+				if not a.grounded:
+					best = maxf(best, 100.0 - (b.rider_hp if stab else b.car_hp))
+			hurt[[bouncer, stab]] = best
+		m.free()
+	check(hurt[[true, false]] > hurt[[false, false]] * 1.7, "stomp: up to %.0f, against %.0f from a jump" % [hurt[[true, false]], hurt[[false, false]]])
+	check(hurt[[true, true]] > hurt[[false, true]] * 1.3, "stab from above: up to %.0f, against %.0f" % [hurt[[true, true]], hurt[[false, true]]])
+	# Dropped dead centre, it is thrown clear instead of hopping there for good.
+	var m := duel()
+	var o := ArenaMap.Obstacle.new()
+	o.kind = ArenaMap.Kind.BUMPER
+	o.radius = 1.2
+	m.map.obstacles.assign([o])
+	m.cars[1].reset(Vector2(30, 20), 0.0)
+	m.cars[0].reset(Vector2.ZERO, 0.0)
+	m.cars[0].y = 3.0
+	m.cars[0].grounded = false
+	run(m, 3.0)
+	check(m.cars[0].grounded and m.cars[0].y == 0.0, "nobody hops on one for good")
 	m.free()
 
 

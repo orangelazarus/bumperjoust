@@ -28,7 +28,7 @@ Classic (a hill in the middle), Grand (two decks), Colossal (two storeys) and Ti
 
 - **Pillars** block lances.
 - **Tyre stacks** soak up your speed. Lances pass over them.
-- **Pinball bumpers** throw you back. Lances pass over them.
+- **Pinball bumpers** throw you back. Jump on top of one and it throws you nearly three times as high as a jump: come down on somebody for a much harder stomp, or point the lance down and stab them from above. Lances pass over them.
 
 ## Controls
 
