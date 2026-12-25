@@ -397,6 +397,7 @@ func _test_map(arena: int) -> void:
 			m.add_car(Car.new("CPU%d" % i, Color.RED), AIDriver.new(1))
 		var clear := true
 		var climbed := 0.0
+		var buried := {}
 		var judged := 0
 		var time := 0.0
 		var n := 12
@@ -410,7 +411,10 @@ func _test_map(arena: int) -> void:
 					for o in m.map.obstacles:
 						clear = clear and (c.y > 0.5 or c.pos.distance_to(o.pos) > o.radius + 0.6)
 					# Never inside a deck, and up on each storey now and then.
-					clear = clear and c.y >= m.map.ground(c.pos, c.y) - 0.15 and m.map.ground(c.pos) <= c.y + Rules.STEP + 0.15
+					# (A shove up a slope is put right on the next tick.)
+					var sunk := c.y < m.map.ground(c.pos, c.y) - 0.15 or m.map.ground(c.pos) > c.y + Rules.STEP + 0.15
+					buried[c] = buried.get(c, 0) + 1 if sunk else 0
+					clear = clear and buried[c] < 3
 					climbed = maxf(climbed, c.y if c.grounded else 0.0)
 			judged += int(m.cars.filter(func(c: Car) -> bool: return c.alive()).size() > 1)
 		print("%s, %s, %d cars: average %.0f s, judged %d of %d" % [ArenaMap.ARENAS[arena].name, ArenaMap.CLUTTER[clutter], m.cars.size(), time - 3.0, judged, n])

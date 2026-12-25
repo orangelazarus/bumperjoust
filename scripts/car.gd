@@ -199,6 +199,10 @@ func settle(dt: float) -> float:
 		vy = 0.0
 		grounded = true
 		return speed
+	if y < floor_y:
+		# Rising, but the ramp below rises faster.
+		_drift_y -= floor_y - y
+		y = floor_y
 	return 0.0
 
 
