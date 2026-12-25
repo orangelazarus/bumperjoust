@@ -13,7 +13,7 @@ const TICK := 1.0 / 120.0
 const SNAPSHOT_EVERY := 4    ## 30 a second.
 const INPUT_EVERY := 2
 const MAX_REPLAY := 48       ## Ticks; beyond 400 ms prediction is just guessing.
-const RULES := 2               ## Raise when old and new versions could not play together.
+const RULES := 3               ## Raise when old and new versions could not play together.
 const CPU_NAMES: Array[String] = ["Lady Crash", "Baron Bump", "Dame Dodgem"]
 const FILL_AFTER := 40.0     ## Seconds before absent players are played by the CPU.
 
@@ -35,6 +35,8 @@ var _history := {}
 var _me := -1
 var _round_seen := -1
 var _jump_tick := -99
+var _block_tick := -99
+var _block_count := 0
 var _jump_count := 0          ## Presses so far. Sent as a total, so a lost packet loses nothing.
 
 
@@ -172,11 +174,14 @@ func _client_tick(dt: float) -> void:
 	if mine.jump:
 		_jump_count += 1
 		_jump_tick = _tick
+	if mine.block:
+		_block_count += 1
+		_block_tick = _tick
 	_history[_tick] = [mine.throttle, mine.steer, mine.aim, mine.aim_pitch]
 	_history.erase(_tick - MAX_REPLAY * 2)
-	# A jump goes out at once and several times over: losing it would show.
-	if _tick % INPUT_EVERY == 0 or _tick - _jump_tick < 6:
-		_broadcast([Msg.INPUT, _tick, mine.throttle, mine.steer, mine.aim, mine.aim_pitch, _jump_count], false)
+	# Jumps and blocks go out at once and several times over: losing one would show.
+	if _tick % INPUT_EVERY == 0 or _tick - maxi(_jump_tick, _block_tick) < 6:
+		_broadcast([Msg.INPUT, _tick, mine.throttle, mine.steer, mine.aim, mine.aim_pitch, _jump_count, _block_count], false)
 	game.advance(dt)
 	game.update_lances()
 	for c in game.cars:
@@ -207,6 +212,8 @@ func _apply_snapshot(m: Array) -> void:
 	for i in game.map.pickups.size():
 		game.map.pickups[i].wait = 1.0 if int(m[9]) & (1 << i) else 0.0
 
+	# My own guard is shown as I raised it, not as the host last saw it.
+	var my_guard := Vector2(game.cars[_me].guard, game.cars[_me].guard_wait)
 	var before: Array = []
 	for i in game.cars.size():
 		var c := game.cars[i]
@@ -226,6 +233,8 @@ func _apply_snapshot(m: Array) -> void:
 			mine.aim_pitch = h[3]
 		mine.jump = t == jump_at
 		game.advance(TICK)
+	mine.guard = my_guard.x
+	mine.guard_wait = my_guard.y
 	for i in game.cars.size():
 		game.cars[i].ease_from(before[i][0], before[i][1], before[i][2])
 	var ping := behind * TICK * 1000.0
@@ -275,7 +284,7 @@ func _on_packet(from: String, data: PackedByteArray) -> void:
 	var m: Array = v
 	if is_host:
 		var i := _seat(from)
-		if m[0] == Msg.INPUT and m.size() == 7 and game and i >= 0 and i != _me and _here.has(from):
+		if m[0] == Msg.INPUT and m.size() == 8 and game and i >= 0 and i != _me and _here.has(from):
 			if not game.cars[i].driver is RemoteDriver:
 				game.cars[i].driver = RemoteDriver.new()  # Slow to start, but here after all.
 			(game.cars[i].driver as RemoteDriver).receive(m)

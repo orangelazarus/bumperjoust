@@ -7,6 +7,7 @@ const BACK := 9.0
 const HEIGHT := 6.8
 const MOUSE_SENSITIVITY := 0.0025 ## Radians per pixel, at 100%.
 const TOUCH_SENSITIVITY := 0.007 ## Radians per pixel dragged, at 100%.
+const BLOCK_SIZE := 46.0
 const THUMB_REACH := 80.0    ## Pixels from centre to full speed.
 const PITCH_SHARE := 0.6    ## Up and down is slower than round and round.
 const STICK_SPEED := 3.5     ## Radians per second with the stick fully over, at 100%.
@@ -112,6 +113,11 @@ func look_angle() -> float:
 	return _yaw
 
 
+## Where the on-screen block button is, for touch.
+func block_button() -> Vector2:
+	return size - Vector2(BLOCK_SIZE + 24.0, BLOCK_SIZE + 24.0)
+
+
 func look_pitch() -> float:
 	return _pitch
 
@@ -128,6 +134,8 @@ func _touch(event: InputEvent, driver: PlayerDriver) -> void:
 			thumb = t.index
 			thumb_from = t.position
 			thumb_at = t.position
+		elif t.pressed and t.position.distance_to(block_button()) < BLOCK_SIZE * 1.2:
+			driver.tapped_block = true
 		elif t.pressed:
 			_tap_at = Time.get_ticks_msec()
 			_tap_moved = 0.0
@@ -223,6 +231,14 @@ class Hud extends Control:
 			var tip := Vector2(102 + k * 26, h - 124)
 			var has := k < car.jumps
 			draw_colored_polygon(PackedVector2Array([tip, tip + Vector2(10, 18), tip + Vector2(-10, 18)]), Color(0.5, 1.0, 0.6) if has else Color(1, 1, 1, 0.15))
+		_label(Vector2(196, h - 106), "BLOCK", 14, Color.WHITE)
+		var ready := 1.0 - car.guard_wait / Rules.GUARD_WAIT
+		draw_circle(Vector2(264, h - 111), 9, Color(1, 1, 1, 0.15))
+		draw_circle(Vector2(264, h - 111), 9 * ready, Color(0.45, 0.8, 1.0) if ready >= 1.0 else Color(0.45, 0.8, 1.0, 0.45))
+		if DisplayServer.is_touchscreen_available() and view.look_enabled:
+			var spot := view.block_button()
+			draw_circle(spot, BLOCK_SIZE, Color(0.45, 0.8, 1.0, 0.35 if ready >= 1.0 else 0.12))
+			_centered(spot + Vector2(0, 6), "BLOCK", 16, Color.WHITE)
 		_bar(Rect2(92, h - 98, 214, 20), "RIDER", car.rider_hp, _ghost.x, Color(0.95, 0.27, 0.3))
 		_bar(Rect2(92, h - 68, 214, 20), "CAR", car.car_hp, _ghost.y, Color(0.3, 0.72, 0.95))
 		var state := "%2d m/s" % roundi(car.vel.length())

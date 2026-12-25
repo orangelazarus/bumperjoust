@@ -15,6 +15,8 @@ var _age := 0.0
 var _last := -1
 var _jumps := -1             ## Jump presses acted on.
 var _press := false
+var _blocks := -1            ## The same for blocks.
+var _raise := false
 
 
 func think(car: Car, _cars: Array[Car], dt: float) -> void:
@@ -28,12 +30,14 @@ func think(car: Car, _cars: Array[Car], dt: float) -> void:
 		car.aim_pitch = pitch
 	car.jump = _press
 	_press = false
+	car.block = _raise
+	_raise = false
 
 
 func receive(m: Array) -> void:
-	if m.size() != 7:
+	if m.size() != 8:
 		return
-	for i in range(1, 7):
+	for i in range(1, 8):
 		if not (m[i] is float or m[i] is int) or not is_finite(m[i]):
 			return
 	var t := int(m[1])
@@ -49,6 +53,9 @@ func receive(m: Array) -> void:
 	var presses := int(m[6])
 	_press = _press or (_jumps >= 0 and presses > _jumps)
 	_jumps = maxi(_jumps, presses)
+	var raises := int(m[7])
+	_raise = _raise or (_blocks >= 0 and raises > _blocks)
+	_blocks = maxi(_blocks, raises)
 	# Follow the client's clock smoothly rather than jumping with the jitter.
 	tick = float(t) if absf(t - tick) > 24.0 else lerpf(tick, t, 0.1)
 

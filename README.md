@@ -16,6 +16,7 @@ Bumper cars with lances. Made with Godot 4.8 (standard build, no C#). No externa
 - Lance line through the rider: a clean hit, mostly rider damage. Off-centre or low: a glance, mostly car damage.
 - **In the face:** tilt the lance up a little and hit the helmet for 40% more. A little too much and it goes over their head.
 - **Jump** over a lance, a tyre stack or a whole car. Each jump costs a point. You start a round with one and can hold three; green arrows give one each and come back after a few seconds. In the air you cannot accelerate or turn much.
+- **Block** just before a lance lands. The guard faces where your lance points: well off, it stops 15%; on target, 85%. On target *and* raised in the last 0.15 s is a **perfect block**, and the attacker takes all of it instead. It is up for 0.3 s, a miss leaves you open for about a second, and your own lance cannot strike meanwhile. Rams and stomps go straight through. A wreck blocks half as much and never perfectly. You cannot tilt up far enough to fully stop a steep stab from above.
 - **From above:** drive or jump off a deck with the lance pointing down. Falling is speed like any other, so the further you fall, the harder it hits. Landing on a car stomps it, too.
 - Rams damage cars, mainly the one being hit. Ramming a wreck partly hurts its rider.
 - First to 3 rounds. If everyone is wrecked, or time runs out, the healthiest rider wins.
@@ -30,12 +31,12 @@ Classic (a hill in the middle), Grand (two decks), Colossal (two storeys) and Ti
 
 ## Controls
 
-| | Drive | Lance | Jump |
-|---|---|---|---|
-| Solo / Player 1 | WASD | mouse turns the camera and the lance follows, up and down too; or Q / E and R / F | Space |
-| Player 2 | arrows | `,` / `.` and `;` / `/` | Enter |
-| Gamepad | left stick | right stick turns the camera and the lance follows | A or RB |
-| Touch | left thumb | right thumb | tap the right side |
+| | Drive | Lance | Jump | Block |
+|---|---|---|---|---|
+| Solo / Player 1 | WASD | mouse turns the camera and the lance follows, up and down too; or Q / E and R / F | Space | right click or C |
+| Player 2 | arrows | `,` / `.` and `;` / `/` | Enter | `'` |
+| Gamepad | left stick | right stick turns the camera and the lance follows | A or RB | B or LB |
+| Touch | left thumb | right thumb | tap the right side | BLOCK button |
 
 With a mouse or gamepad, driving is relative to the camera: forward is where you look. With Q / E aiming, the camera follows the car and WASD steers it directly.
 
@@ -53,7 +54,7 @@ Esc or Start pauses. With two players, a single gamepad goes to Player 2.
 
 ## Online
 
-One player hosts, normally in their browser: it runs the only real copy of the match and sends snapshots 30 times a second. The others send steering, aim and jump presses, nothing else, so an altered client can't move faster, swing faster or claim hits. (The host could cheat, and has no delay.) Each client moves every car forward locally and corrects to the snapshots, so your own car responds at once.
+One player hosts, normally in their browser: it runs the only real copy of the match and sends snapshots 30 times a second. The others send steering, aim, and jump and block presses, nothing else, so an altered client can't move faster, swing faster or claim hits. (The host could cheat, and has no delay.) Each client moves every car forward locally and corrects to the snapshots, so your own car responds at once. The host waits 80 ms before settling a hit on a remote player, in case their block is still on its way.
 
 - `scripts/net/net_session.gd`: host and client. Raise `RULES` when a change means old and new versions cannot play together. `remote_driver.gd`: a remote player's input, checked.
 - `scripts/net/webrtc_link.gd`: direct connections between players. There is no relay, so a strict firewall or mobile network can prevent a connection.

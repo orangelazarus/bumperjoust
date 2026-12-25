@@ -12,7 +12,9 @@ var view: PlayerView         ## Used to turn mouse and stick into world directio
 var aim_mode := Aim.KEYS
 var touch := Vector2.ZERO    ## On-screen thumb stick, set by PlayerView.
 var tapped := false          ## A tap on the screen: jump.
+var tapped_block := false
 var _jump_held := false
+var _block_held := false
 var _rel_pitch := 0.0
 var _rel := 0.0              ## Lance angle relative to the car, for key aiming.
 
@@ -71,6 +73,13 @@ func think(car: Car, _cars: Array[Car], dt: float) -> void:
 	car.jump = tapped or (held and not _jump_held)
 	_jump_held = held
 	tapped = false
+
+	var guard := _key(KEY_C) or Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT) if index == 0 else _key(KEY_APOSTROPHE)
+	if pad >= 0:
+		guard = guard or Input.is_joy_button_pressed(pad, JOY_BUTTON_B) or Input.is_joy_button_pressed(pad, JOY_BUTTON_LEFT_SHOULDER)
+	car.block = tapped_block or (guard and not _block_held)
+	_block_held = guard
+	tapped_block = false
 
 	match aim_mode:
 		Aim.KEYS:

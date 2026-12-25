@@ -49,10 +49,23 @@ const FACE_HIGH := 2.0
 const FACE_OFFSET := 0.3
 const FACE_DAMAGE := 1.4
 
+# --- Blocking ---
+# A block beats a lance, a ram beats a block, a lance beats a ram.
+const GUARD_TIME := 0.32     ## How long a raised guard lasts.
+const GUARD_WAIT := 1.1      ## From raising it until it can be raised again...
+const GUARD_WAIT_HIT := 0.3  ## ...or this long after stopping something.
+const PERFECT_TIME := 0.15   ## Raised this shortly before the hit, and
+const PERFECT_ANGLE := 0.22  ## pointing this close to it (radians): all of it goes back.
+const GUARD_ANGLE := 0.9     ## Pointing further off than this stops nothing.
+const GUARD_BEST := 0.85     ## Share stopped by an ordinary block that is on target...
+const GUARD_EDGE := 0.15     ## ...and by one that only just reaches.
+const WRECK_GUARD := 0.5     ## A wreck is a turret already: half as much, never perfect.
+const LATE_GUARD := 0.08     ## Online: a remote player's block may arrive this late.
+
 # --- Damage ---
 const MAX_HP := 100.0
 const STRIKE_MIN_SPEED := 3.0
-const STRIKE_DAMAGE := 1.9   ## Per m/s of closing speed above the minimum.
+const STRIKE_DAMAGE := 2.05   ## Per m/s of closing speed above the minimum.
 const RAM_MIN_SPEED := 4.0
 const RAM_DAMAGE := 3.3
 const RAM_SELF := 0.25       ## Share of a ram that comes back at the rammer.
@@ -80,6 +93,17 @@ static func strike_damage(closing: float, offset: float, height := LANCE_HEIGHT)
 			return {"rider": base * FACE_DAMAGE, "car": base * 0.3, "clean": true, "face": true}
 		return {"rider": base, "car": base * 0.6, "clean": true, "face": false}
 	return {"rider": base * 0.25, "car": base * 1.2, "clean": false, "face": false}
+
+
+## How much of a strike a guard stops: {share, perfect}. `error` is the angle
+## between the guard and where the strike comes from, `age` how long ago it went up.
+static func block(error: float, age: float, wreck: bool) -> Dictionary:
+	if error > GUARD_ANGLE:
+		return {"share": 0.0, "perfect": false}
+	if error <= PERFECT_ANGLE and age <= PERFECT_TIME and not wreck:
+		return {"share": 1.0, "perfect": true}
+	var share := remap(maxf(error, PERFECT_ANGLE), PERFECT_ANGLE, GUARD_ANGLE, GUARD_BEST, GUARD_EDGE)
+	return {"share": share * (WRECK_GUARD if wreck else 1.0), "perfect": false}
 
 
 ## Returns Vector2(damage to A's car, damage to B's car). `normal` points A -> B.

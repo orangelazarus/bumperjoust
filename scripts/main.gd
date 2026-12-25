@@ -409,7 +409,7 @@ func _build_menu() -> Control:
 		box.add_child(_button("quit", "Quit", get_tree().quit))
 	box.add_child(_gap(10))
 	var touch := "Touch:  left thumb drives,  right thumb aims,  tap right side to jump\n" if OS.has_feature("web") else ""
-	box.add_child(_text("Solo / Player 1:  WASD drive,  mouse aims lance (up and down too),  Space jumps\nPlayer 2:  arrows drive,  , . ; / aim lance,  Enter jumps\nGamepad:  left stick drive,  right stick aims lance,  A jumps\n" + touch + "Esc pauses", 16, Color(0.8, 0.78, 0.92)))
+	box.add_child(_text("Solo / Player 1:  WASD drive,  mouse aims (up and down too),  Space jumps,  right click blocks\nPlayer 2:  arrows drive,  , . ; / aim,  Enter jumps,  ' blocks\nGamepad:  left stick drive,  right stick aims,  A jumps,  B blocks\n" + touch + "Esc pauses", 16, Color(0.8, 0.78, 0.92)))
 	return root
 
 
