@@ -10,6 +10,7 @@ var index := 0
 var solo := true
 var view: PlayerView         ## Used to turn mouse and stick into world directions.
 var aim_mode := Aim.KEYS
+var touch := Vector2.ZERO    ## On-screen thumb stick, set by PlayerView.
 var _rel := 0.0              ## Lance angle relative to the car, for key aiming.
 
 
@@ -31,6 +32,8 @@ func think(car: Car, _cars: Array[Car], dt: float) -> void:
 	car.throttle = float(up) - float(down)
 	car.steer = float(right) - float(left)
 	var stick := _stick(JOY_AXIS_LEFT_X, JOY_AXIS_LEFT_Y)
+	if stick == Vector2.ZERO:
+		stick = touch
 	if stick != Vector2.ZERO:
 		aim_mode = Aim.LOOK
 		car.throttle = -stick.y

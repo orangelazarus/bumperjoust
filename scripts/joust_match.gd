@@ -7,6 +7,7 @@ signal message(text: String, seconds: float)
 signal shake(pos: Vector2, amount: float)
 signal match_finished(winner: Car)
 signal obstacles_changed
+signal effect(kind: String, args: Array)
 
 enum Phase { COUNTDOWN, FIGHT, ROUND_END, MATCH_END }
 
@@ -23,6 +24,9 @@ var clock := ROUND_TIME
 var round_no := 0
 var endless := false         ## Menu backdrop: never declare a match winner.
 var sfx: Sfx
+var online := false          ## A NetSession calls step(); no freeze frames.
+var replica := false         ## Following a remote host: move cars, judge nothing.
+var ping_ms := -1
 var _hitstop := 0.0
 var _toughness := 1.0
 var _count := 0
@@ -63,12 +67,12 @@ func start_round() -> void:
 
 
 func _physics_process(dt: float) -> void:
-	if not cars.is_empty():
+	if not cars.is_empty() and not online:
 		step(dt)
 
 
 func step(dt: float) -> void:
-	if _hitstop > 0.0:
+	if _hitstop > 0.0 and not online:
 		_hitstop -= dt
 		return
 	match phase:
@@ -77,11 +81,11 @@ func step(dt: float) -> void:
 			var c := ceili(timer)
 			if c < _count and c > 0:
 				_count = c
-				message.emit(str(c), 0.9)
+				_say(str(c), 0.9)
 				_play("tick")
 			if timer <= 0.0:
 				phase = Phase.FIGHT
-				message.emit("JOUST!", 1.0)
+				_say("JOUST!", 1.0)
 				_play("horn")
 		Phase.FIGHT:
 			clock = maxf(0.0, clock - dt)
@@ -109,6 +113,39 @@ func step(dt: float) -> void:
 		_check_round(dt)
 
 
+## Movement and collisions only, no damage: how a client predicts the match.
+## Takes the inputs already on the cars.
+func advance(dt: float) -> void:
+	for car in cars:
+		if phase == Phase.COUNTDOWN or not car.alive():
+			car.throttle = 0.0
+			car.steer = 0.0
+		car.integrate(dt)
+		_walls(car)
+		_obstacles(car)
+	for i in cars.size():
+		for j in range(i + 1, cars.size()):
+			_bump(cars[i], cars[j])
+
+
+## Client side of start_round(): the host has chosen the layout.
+func follow_round(number: int, obstacles: Array[ArenaMap.Obstacle]) -> void:
+	round_no = number
+	map.obstacles = obstacles
+	obstacles_changed.emit()
+	for i in cars.size():
+		var p := map.spawn(i, cars.size())
+		cars[i].reset(p, (-p).angle())
+		if cars[i].driver is PlayerDriver:
+			(cars[i].driver as PlayerDriver).reset()
+	phase = Phase.COUNTDOWN
+	timer = 3.0
+
+
+func update_lances() -> void:
+	_lances()
+
+
 func _walls(car: Car) -> void:
 	for n in ArenaMap.NORMALS:
 		var depth := car.pos.dot(n) + Rules.CAR_RADIUS - map.wall_distance(n)
@@ -119,7 +156,7 @@ func _walls(car: Car) -> void:
 				car.vel -= n * into * (1.0 + Rules.WALL_BOUNCE)
 				if into > 3.0:
 					_play("thud", car.pos, into / 25.0)
-					car.jolt(n, into)
+					_jolt(car, n, into)
 
 
 func _obstacles(car: Car) -> void:
@@ -140,10 +177,10 @@ func _obstacles(car: Car) -> void:
 		if o.kind == ArenaMap.Kind.BUMPER and into > 1.0:
 			car.vel += out * maxf(0.0, Rules.BUMPER_KICK - car.vel.dot(out))
 			_play("boing", o.pos, 0.6)
-			car.jolt(-out, 12.0)
+			_jolt(car, -out, 12.0)
 		elif into > 3.0:
 			_play("thud", car.pos, into / 25.0)
-			car.jolt(-out, into)
+			_jolt(car, -out, into)
 
 
 ## All strikes in a tick are measured before any is applied, so when two lances
@@ -165,7 +202,7 @@ func _lances() -> void:
 			var closing := Rules.closing_speed(a.vel, b.vel, dir)
 			if touching and map.lance_obstructed(a.pos, a.pos + dir * head):
 				touching = false
-			if touching and closing > Rules.STRIKE_MIN_SPEED and a.lance_cooldown <= 0.0 and phase == Phase.FIGHT:
+			if not replica and touching and closing > Rules.STRIKE_MIN_SPEED and a.lance_cooldown <= 0.0 and phase == Phase.FIGHT:
 				strikes.append({"a": a, "b": b, "dir": dir, "closing": closing, "offset": offset, "wreck": a.wrecked()})
 				break
 			var shaft := clampf(along, 0.0, Rules.LANCE_LENGTH)
@@ -193,13 +230,13 @@ func _apply_strike(a: Car, b: Car, dir: Vector2, closing: float, offset: float, 
 	a.vel -= dir * closing * Rules.STRIKE_KICK
 	b.vel += dir * closing * Rules.STRIKE_KICK
 	b.yaw_vel += clampf(offset * closing * 0.25, -6.0, 6.0)
-	b.jolt(dir, closing)
+	_jolt(b, dir, closing)
 
 	var at := b.pos - dir * 0.6
 	var power := clampf(closing / 28.0, 0.15, 1.0)
 	var clean: bool = dmg.clean
 	_hitstop = maxf(_hitstop, power * (0.11 if clean else 0.05))
-	shake.emit(at, power * (1.0 if clean else 0.6))
+	_shake(at, power * (1.0 if clean else 0.6))
 	_play("clang", at, power)
 	if clean:
 		_play("crunch", at, power)
@@ -240,13 +277,13 @@ func _bump(a: Car, b: Car) -> void:
 		return
 	var at := (a.pos + b.pos) * 0.5
 	var power := clampf(closing / 28.0, 0.05, 1.0)
-	a.jolt(-n, closing)
-	b.jolt(n, closing)
+	_jolt(a, -n, closing)
+	_jolt(b, n, closing)
 	_play("thud", at, power)
-	if dmg == Vector2.ZERO or phase != Phase.FIGHT:
+	if replica or dmg == Vector2.ZERO or phase != Phase.FIGHT:
 		return
 	_play("crunch", at, power * 0.8)
-	shake.emit(at, power * 0.8)
+	_shake(at, power * 0.8)
 	_hitstop = maxf(_hitstop, power * 0.06)
 	_sparks(at, 0.5, int(8 + 20 * power))
 	for pair: Array in [[a, dmg.x, -n], [b, dmg.y, n]]:
@@ -263,7 +300,7 @@ func _bump(a: Car, b: Car) -> void:
 
 func _after_damage(car: Car, was_alive: bool, was_wrecked: bool, dir: Vector2, speed: float) -> void:
 	if was_alive and not car.alive():
-		car.unseat(dir, speed)
+		_fx("unseat", [cars.find(car), dir, speed])
 		_popup(car.pos, "UNSEATED!", Color(1, 0.3, 0.3), 1.8)
 		_play("cheer")
 	elif car.wrecked() and not was_wrecked:
@@ -294,7 +331,7 @@ func _end_round(winner: Car, prefix: String) -> void:
 	phase = Phase.ROUND_END
 	timer = 3.5
 	if winner == null:
-		message.emit(prefix + "DRAW", 3.0)
+		_say(prefix + "DRAW", 3.0)
 		return
 	var i := cars.find(winner)
 	var plural := "" if winner.display_name == "YOU" else "S"
@@ -302,20 +339,68 @@ func _end_round(winner: Car, prefix: String) -> void:
 	_play("cheer")
 	if scores[i] >= WINS_NEEDED and not endless:
 		phase = Phase.MATCH_END
-		message.emit(prefix + "%s WIN%s THE MATCH" % [winner.display_name, plural], 9999.0)
-		match_finished.emit(winner)
+		_say(prefix + "%s WIN%s THE MATCH" % [winner.display_name, plural], 9999.0)
+		_fx("won", [i])
 	else:
-		message.emit(prefix + "%s TAKE%s THE ROUND" % [winner.display_name, plural], 3.0)
+		_say(prefix + "%s TAKE%s THE ROUND" % [winner.display_name, plural], 3.0)
 
 
 # --- Effects ------------------------------------------------------------------
+# Everything seen or heard goes through _fx, so an online host can pass it on.
+
+func _fx(kind: String, args: Array) -> void:
+	if replica:
+		return
+	effect.emit(kind, args)
+	show_effect(kind, args)
+
+
+func show_effect(kind: String, args: Array) -> void:
+	match kind:
+		"play":
+			if sfx:
+				sfx.play(args[0], args[1], args[2])
+		"popup":
+			_draw_popup(args[0], args[1], args[2], args[3])
+		"sparks":
+			_draw_sparks(args[0], args[1], args[2])
+		"shake":
+			shake.emit(args[0], args[1])
+		"say":
+			message.emit(args[0], args[1])
+		"jolt":
+			cars[args[0]].jolt(args[1], args[2])
+		"unseat":
+			cars[args[0]].unseat(args[1], args[2])
+		"won":
+			match_finished.emit(cars[args[0]])
+
 
 func _play(sound: String, at := Vector2.INF, power := 1.0) -> void:
-	if sfx:
-		sfx.play(sound, at, power)
+	_fx("play", [sound, at, power])
 
 
 func _popup(at: Vector2, text: String, color: Color, size: float) -> void:
+	_fx("popup", [at, text, color, size])
+
+
+func _sparks(at: Vector2, height: float, amount: int) -> void:
+	_fx("sparks", [at, height, amount])
+
+
+func _shake(at: Vector2, amount: float) -> void:
+	_fx("shake", [at, amount])
+
+
+func _say(text: String, seconds: float) -> void:
+	_fx("say", [text, seconds])
+
+
+func _jolt(car: Car, dir: Vector2, strength: float) -> void:
+	_fx("jolt", [cars.find(car), dir, strength])
+
+
+func _draw_popup(at: Vector2, text: String, color: Color, size: float) -> void:
 	if not is_inside_tree():
 		return
 	var l := Label3D.new()
@@ -336,7 +421,7 @@ func _popup(at: Vector2, text: String, color: Color, size: float) -> void:
 	t.tween_callback(l.queue_free)
 
 
-func _sparks(at: Vector2, height: float, amount: int) -> void:
+func _draw_sparks(at: Vector2, height: float, amount: int) -> void:
 	if not is_inside_tree():
 		return
 	var p := CPUParticles3D.new()

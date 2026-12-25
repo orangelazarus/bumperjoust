@@ -1,4 +1,5 @@
-# Tests every push. Pushing a tag such as v0.1.0 also builds and publishes a release.
+# Tests every push. Pushing a tag such as v0.1.0 also builds and publishes a
+# release, and updates the web version on GitHub Pages (which pooldooks.com embeds).
 name: build
 
 on:
@@ -20,7 +21,7 @@ jobs:
     timeout-minutes: 10
     strategy:
       matrix:
-        part: [rules, ai2, ai4, wreck, maps]
+        part: [rules, ai2, ai4, wreck, maps, net]
     steps:
       - uses: actions/checkout@v5
       - name: Get Godot
@@ -44,6 +45,11 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: write
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
     steps:
       - uses: actions/checkout@v5
       - name: Get Godot and export templates
@@ -54,15 +60,17 @@ jobs:
           unzip -q "${GODOT}_linux.x86_64.zip"
           T="$HOME/.local/share/godot/export_templates/4.8.stable"
           mkdir -p "$T"
-          unzip -qj "${GODOT}_export_templates.tpz" templates/version.txt "templates/windows_*x86_64*" "templates/linux_*x86_64*" -d "$T"
+          unzip -qj "${GODOT}_export_templates.tpz" templates/version.txt "templates/windows_*x86_64*" "templates/linux_*x86_64*" "templates/web_nothreads*" -d "$T"
       - name: Export
         run: |
           G="$RUNNER_TEMP/godot/${GODOT}_linux.x86_64"
-          mkdir -p build/windows build/linux dist
+          mkdir -p build/windows build/linux build/web dist
           "$G" --headless --path . --import
           "$G" --headless --path . --export-release Windows build/windows/BumperJoust.exe
           "$G" --headless --path . --export-release Linux build/linux/BumperJoust.x86_64
+          "$G" --headless --path . --export-release Web build/web/index.html
           test -s build/windows/BumperJoust.exe
+          test -s build/web/index.wasm
           chmod +x build/linux/BumperJoust.x86_64
           # The built game must start and run without script errors.
           timeout 60 build/linux/BumperJoust.x86_64 --headless --quit-after 300 2>&1 | tee run.txt
@@ -74,3 +82,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "Bumper Joust $GITHUB_REF_NAME" --generate-notes
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: build/web
+      - id: pages
+        uses: actions/deploy-pages@v4
