@@ -540,6 +540,9 @@ func _test_net(delay: float, loss: float) -> void:
 	var fix := [0.0, 0.0, 0]
 	var agree := [0, 0]
 	p.run(90.0, func() -> void:
+		# A round can outlast this test: cut a long first one short.
+		if p.host.game.round_no == 1 and p.host.game.phase == JoustMatch.Phase.FIGHT and p.host.game.clock < 40.0:
+			p.host.game.clock = 0.0
 		var c := p.client.game.cars[1]
 		fix[0] += c.shown_pos().distance_to(c.pos)
 		fix[1] = maxf(fix[1], c.shown_pos().distance_to(c.pos))
