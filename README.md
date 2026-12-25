@@ -4,9 +4,9 @@ Bumper cars with lances. Made with Godot 4.8 (standard build, no C#). No externa
 
 **Play:** download the Windows or Linux build from Releases, unpack it and run it.
 
-**Play online:** Bumper Joust is a game on pooldooks.com, for 2 to 4 players in the browser.
+**Play online:** Bumper Joust is a game on pooldooks.com, for 2 to 4 players. Someone starts it there; the others join in the browser, or choose "Join online game" in the downloaded game and type the share code. Keep the files that come with the download together: the game needs them to play online.
 
-**Develop:** open `project.godot` in Godot and press F5.
+**Develop:** run `tools/get_webrtc.sh` once (without it the game works, but can't join online games), then open `project.godot` in Godot and press F5.
 
 ## Rules
 
@@ -49,11 +49,12 @@ Esc or Start pauses. With two players, a single gamepad goes to Player 2.
 
 ## Online
 
-One player's browser hosts: it runs the only real copy of the match and sends snapshots 30 times a second. The others send steering and aim, nothing else, so an altered client can't move faster, swing faster or claim hits. (The host could cheat, and has no delay.) Each client moves every car forward locally and corrects to the snapshots, so your own car responds at once.
+One player hosts, normally in their browser: it runs the only real copy of the match and sends snapshots 30 times a second. The others send steering and aim, nothing else, so an altered client can't move faster, swing faster or claim hits. (The host could cheat, and has no delay.) Each client moves every car forward locally and corrects to the snapshots, so your own car responds at once.
 
 - `scripts/net/net_session.gd`: host and client. `remote_driver.gd`: a remote player's input, checked.
-- `scripts/net/webrtc_link.gd`: direct browser-to-browser connections. There is no relay, so a strict firewall or mobile network can prevent a connection.
+- `scripts/net/webrtc_link.gd`: direct connections between players. There is no relay, so a strict firewall or mobile network can prevent a connection.
 - `scripts/net/portal.gd`: messages to and from the page that embeds the game.
+- `scripts/net/pooldooks.gd`: the same messages for the downloaded game, which signs in as a guest and asks the site itself. For testing: `BumperJoust -- --join=ABC123 --name=Alex --site=http://localhost:3000`.
 
 Test the browser build locally by exporting the Web preset. Opened on its own it is the normal single-player game.
 

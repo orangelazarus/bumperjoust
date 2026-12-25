@@ -31,6 +31,8 @@ jobs:
           curl -fsSLO "$URL/SHA512-SUMS.txt"
           sha512sum --ignore-missing -c SHA512-SUMS.txt
           unzip -q ./*.zip
+      - name: Get WebRTC
+        run: tools/get_webrtc.sh
       - name: Test
         run: |
           G="$RUNNER_TEMP/godot/${GODOT}_linux.x86_64"
@@ -61,6 +63,8 @@ jobs:
           T="$HOME/.local/share/godot/export_templates/4.8.stable"
           mkdir -p "$T"
           unzip -qj "${GODOT}_export_templates.tpz" templates/version.txt "templates/windows_*x86_64*" "templates/linux_*x86_64*" "templates/web_nothreads*" -d "$T"
+      - name: Get WebRTC
+        run: tools/get_webrtc.sh
       - name: Export
         run: |
           G="$RUNNER_TEMP/godot/${GODOT}_linux.x86_64"
@@ -71,12 +75,16 @@ jobs:
           "$G" --headless --path . --export-release Web build/web/index.html
           test -s build/windows/BumperJoust.exe
           test -s build/web/index.wasm
+          # Without these next to the game, it can't play online.
+          test -s build/windows/libwebrtc_native.windows.template_release.x86_64.dll
+          test -s build/linux/libwebrtc_native.linux.template_release.x86_64.so
+          for d in windows linux; do mkdir "build/$d/licenses" && cp addons/webrtc_native/LICENSE* "build/$d/licenses/"; done
           chmod +x build/linux/BumperJoust.x86_64
           # The built game must start and run without script errors.
           timeout 60 build/linux/BumperJoust.x86_64 --headless --quit-after 300 2>&1 | tee run.txt
           ! grep -q "SCRIPT ERROR" run.txt
-          (cd build/windows && zip -q "../../dist/BumperJoust-$GITHUB_REF_NAME-windows.zip" BumperJoust.exe)
-          tar -C build/linux -czf "dist/BumperJoust-$GITHUB_REF_NAME-linux.tar.gz" BumperJoust.x86_64
+          (cd build/windows && zip -q "../../dist/BumperJoust-$GITHUB_REF_NAME-windows.zip" -r .)
+          tar -C build/linux -czf "dist/BumperJoust-$GITHUB_REF_NAME-linux.tar.gz" .
           (cd dist && sha256sum BumperJoust-* > SHA256SUMS.txt)
       - name: Publish
         env:
