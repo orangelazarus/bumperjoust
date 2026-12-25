@@ -169,8 +169,14 @@ func _client_tick(dt: float) -> void:
 		return
 	_tick += 1
 	var mine := game.cars[_me]
+	var gas := mine.throttle
+	var wheel := mine.steer
 	if mine.alive():
 		mine.driver.think(mine, game.cars, dt)
+	if mine.wrecked():
+		# It drives itself; the host says how.
+		mine.throttle = gas
+		mine.steer = wheel
 	if mine.jump:
 		_jump_count += 1
 		_jump_tick = _tick
@@ -227,8 +233,9 @@ func _apply_snapshot(m: Array) -> void:
 	for t in range(_tick - behind + 1, _tick + 1):
 		if _history.has(t):
 			var h: Array = _history[t]
-			mine.throttle = h[0]
-			mine.steer = h[1]
+			if not mine.wrecked():
+				mine.throttle = h[0]
+				mine.steer = h[1]
 			mine.aim = h[2]
 			mine.aim_pitch = h[3]
 		mine.jump = t == jump_at

@@ -50,6 +50,9 @@ var _fire: CPUParticles3D
 var _paint: StandardMaterial3D
 var _lift := 0.0
 var _jump_wait := 0.0
+var _fit := 0.0              ## Seconds left of what a broken car is doing now.
+var _fit_gas := 0.0
+var _fit_steer := 0.0
 var _shield: Node3D
 var _shield_mat: StandardMaterial3D
 var _flash := 0.0
@@ -110,6 +113,7 @@ func reset(p_pos: Vector2, p_heading: float) -> void:
 	grounded = true
 	jumps = Rules.JUMP_START
 	blocks = Rules.BLOCK_START
+	_fit = 0.0
 	jump = false
 	block = false
 	guard = 0.0
@@ -173,8 +177,8 @@ func integrate(dt: float) -> void:
 		# Nothing to push against: only a little steering in the air.
 		if alive() and not wrecked():
 			yaw_vel = lerpf(yaw_vel, steer * Rules.TURN_RATE * 0.6, 1.0 - exp(-3.0 * dt))
-	elif wrecked() or not alive():
-		# Dead weight: it can be shoved around, but it cannot drive.
+	elif (wrecked() or not alive()) and throttle == 0.0:
+		# Dead weight: it can be shoved around.
 		vel = vel.move_toward(Vector2.ZERO, Rules.WRECK_FRICTION * dt)
 		yaw_vel = move_toward(yaw_vel, 0.0, 4.0 * dt)
 	else:
@@ -183,6 +187,8 @@ func integrate(dt: float) -> void:
 		var vf := vel.dot(fwd)
 		var vs := vel.dot(side)
 		var power := Rules.ACCEL * (1.0 - Rules.HURT_POWER_LOSS * (1.0 - car_hp / Rules.MAX_HP))
+		if wrecked():
+			power = Rules.ACCEL * Rules.HAYWIRE_POWER
 		if throttle * vf < 0.0:
 			vf += throttle * Rules.BRAKE * dt
 		else:
@@ -196,6 +202,35 @@ func integrate(dt: float) -> void:
 
 	heading = wrapf(heading + yaw_vel * dt, -PI, PI)
 	pos += vel * dt
+
+
+## A broken car drives itself, whoever is or is not in it: it bolts, reverses,
+## spins, stalls and hops. Returns true when it starts something new.
+func haywire(dt: float) -> bool:
+	_fit -= dt
+	var fresh := _fit <= 0.0
+	if fresh:
+		var roll := randf()
+		_fit_steer = randf_range(-1.3, 1.3)
+		if roll < 0.5:
+			_fit_gas = 1.0
+			_fit = randf_range(0.7, 1.8)
+		elif roll < 0.65:
+			_fit_gas = -1.0
+			_fit = randf_range(0.4, 0.9)
+		elif roll < 0.88:
+			_fit_gas = 0.6
+			_fit_steer = 2.2 if randf() < 0.5 else -2.2
+			_fit = randf_range(0.5, 1.4)
+		else:
+			_fit_gas = 0.0
+			_fit = randf_range(0.15, 0.4)
+		if grounded and randf() < 0.2:
+			vy = Rules.HAYWIRE_HOP
+			grounded = false
+	throttle = _fit_gas
+	steer = _fit_steer
+	return fresh
 
 
 ## Falls, lands, and follows ramps. Returns the speed of a landing, else 0.

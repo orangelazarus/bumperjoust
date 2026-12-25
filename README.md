@@ -12,6 +12,7 @@ Bumper cars with lances. Made with Godot 4.8 (standard build, no C#). No externa
 
 - **Rider** health at zero: you are unseated and out. **Car** health at zero: you cannot drive, but you can still aim.
 - Lance damage depends on closing speed *along the lance*, whoever is moving. The faster you charge a parked wreck's lance, the more it hurts you.
+- A broken car goes haywire: it bolts, spins, reverses and hops on its own, with or without its rider, and rams whatever is in the way. The rider can only aim and block. If every car left is broken, the judges decide after 15 seconds.
 - A wreck is the underdog: its lance swings about half as fast and does 75% damage. Circle around it and strike from the side.
 - Lance line through the rider: a clean hit, mostly rider damage. Off-centre or low: a glance, mostly car damage.
 - **In the face:** tilt the lance up a little and hit the helmet for 40% more. A little too much and it goes over their head.

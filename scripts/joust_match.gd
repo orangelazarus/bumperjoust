@@ -31,6 +31,7 @@ var ping_ms := -1
 var _hitstop := 0.0
 var _toughness := 1.0
 var _count := 0
+var haywire := true          ## Broken cars drive themselves.
 var _stalemate := 0.0
 var _late: Array[Dictionary] = []  ## Strikes waiting for a remote player's block.
 
@@ -100,9 +101,12 @@ func step(dt: float) -> void:
 	for car in cars:
 		if car.alive():
 			car.driver.think(car, cars, dt)
-		if phase == Phase.COUNTDOWN or not car.alive():
+		if phase == Phase.COUNTDOWN or not car.alive() or car.wrecked():
 			car.throttle = 0.0
 			car.steer = 0.0
+		if car.wrecked() and haywire and car.haywire(dt):
+			_play("zap", car.pos, 0.4)
+			_sparks(Vector3(car.pos.x, car.y + 0.7, car.pos.y), 10)
 		_move(car, dt)
 	_pickups(dt)
 	_settle_late(dt)
@@ -120,7 +124,7 @@ func step(dt: float) -> void:
 ## Takes the inputs already on the cars.
 func advance(dt: float) -> void:
 	for car in cars:
-		if phase == Phase.COUNTDOWN or not car.alive():
+		if phase == Phase.COUNTDOWN or not (car.alive() or car.wrecked()):
 			car.throttle = 0.0
 			car.steer = 0.0
 		_move(car, dt)
@@ -508,18 +512,18 @@ func _after_damage(car: Car, was_alive: bool, was_wrecked: bool, dir: Vector2, s
 
 func _check_round(dt: float) -> void:
 	var standing: Array[Car] = []
-	var frozen := true
+	var all_wrecked := true
 	for c in cars:
 		if c.alive():
 			standing.append(c)
-			if not c.wrecked() or c.vel.length() > 0.3:
-				frozen = false
+			if not c.wrecked():
+				all_wrecked = false
 	if standing.size() <= 1:
 		_end_round(standing[0] if standing.size() == 1 else null, "")
 		return
-	# Nobody can drive any more, so no lance can land: the judges decide.
-	_stalemate = _stalemate + dt if frozen else 0.0
-	if _stalemate > 1.5 or clock <= 0.0:
+	# Nobody is in control any more: a last bit of chaos, then the judges decide.
+	_stalemate = _stalemate + dt if all_wrecked else 0.0
+	if _stalemate > Rules.WRECKED_TIME or clock <= 0.0:
 		standing.sort_custom(func(x: Car, y: Car) -> bool: return x.rider_hp > y.rider_hp)
 		var tie := standing[0].rider_hp - standing[1].rider_hp < 0.5
 		_end_round(null if tie else standing[0], "TIME! " if clock <= 0.0 else "ALL WRECKED! ")

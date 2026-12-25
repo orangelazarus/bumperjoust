@@ -246,7 +246,7 @@ class Hud extends Control:
 		_bar(Rect2(92, h - 68, 214, 20), "CAR", car.car_hp, _ghost.y, Color(0.3, 0.72, 0.95))
 		var state := "%2d m/s" % roundi(car.vel.length())
 		if car.alive() and car.wrecked():
-			state = "WRECKED - AIM YOUR LANCE!"
+			state = "OUT OF CONTROL - AIM YOUR LANCE!"
 		elif not car.alive():
 			state = "UNSEATED"
 		_label(Vector2(36, h - 28), state, 16, Color(1, 0.85, 0.45))

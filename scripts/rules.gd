@@ -10,6 +10,9 @@ const BRAKE := 20.0
 const GRIP := 3.2            ## How fast sideways sliding is scrubbed off.
 const TURN_RATE := 2.5
 const WRECK_FRICTION := 5.0
+const HAYWIRE_POWER := 1.2   ## Engine of a broken car driving itself, against a healthy one.
+const HAYWIRE_HOP := 5.0      ## Speed of the odd hop.
+const WRECKED_TIME := 15.0   ## Nobody left with a working car: the judges step in after this.
 const HURT_POWER_LOSS := 0.25 ## Engine power lost as the car nears zero.
 
 # --- Height ---

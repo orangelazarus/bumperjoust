@@ -11,6 +11,7 @@ func _initialize() -> void:
 	if parts.is_empty() or "rules" in parts:
 		_test_rules()
 		_test_wreck()
+		_test_haywire()
 		_test_ram()
 		_test_stalemate()
 		_test_vertical()
@@ -59,7 +60,9 @@ func duel() -> JoustMatch:
 	var m := JoustMatch.new(ArenaMap.flat())
 	m.add_car(Car.new("A", Color.RED), Dummy.new())
 	m.add_car(Car.new("B", Color.BLUE), Dummy.new())
+	m.haywire = false  # Has its own test; the others need a wreck to hold still.
 	m.start_round()
+	m.map.pickups.clear()
 	m.phase = JoustMatch.Phase.FIGHT
 	return m
 
@@ -99,7 +102,7 @@ func _test_wreck() -> void:
 	m.cars[1].car_hp = 0
 	(m.cars[1].driver as Dummy).gas = 1.0
 	run(m, 1.0)
-	check(m.cars[1].pos.is_equal_approx(Vector2(4, 0)), "wreck cannot drive")
+	check(m.cars[1].pos.is_equal_approx(Vector2(4, 0)), "its driver has no control over a wreck")
 	m.cars[1].aim = PI / 2
 	run(m, 2.5)
 	check(absf(angle_difference(m.cars[1].lance_angle, PI / 2)) < 0.01, "wreck can still aim")
@@ -126,6 +129,40 @@ func _test_wreck() -> void:
 	m.free()
 
 
+func _test_haywire() -> void:
+	print("broken cars go haywire")
+	for rider: String in ["alive", "dead"]:
+		var m := duel()
+		m.add_car(Car.new("C", Color.GREEN), Dummy.new())
+		m.haywire = true
+		m.start_round()
+		m.phase = JoustMatch.Phase.FIGHT
+		place(m, 24, 0, 0)
+		m.cars[2].reset(Vector2(0, 18), 0.0)
+		m.cars[1].car_hp = 0
+		if rider == "dead":
+			m.cars[1].rider_hp = 0
+		var went := 0.0
+		var turned := 0.0
+		var inside := true
+		for i in 120 * 10:
+			var was := m.cars[1].pos
+			var facing := m.cars[1].heading
+			m.step(1.0 / 120)
+			went += was.distance_to(m.cars[1].pos)
+			turned += absf(angle_difference(facing, m.cars[1].heading))
+			inside = inside and m.map.clamp_inside(m.cars[1].pos, 0.5) == m.cars[1].pos
+		check(went > 20.0 and turned > 4.0 and inside, "rider %s: it drives itself (%.0f m, %.0f turns in 10 s)" % [rider, went, turned / TAU])
+		m.free()
+	var still := duel()
+	still.haywire = true
+	place(still, 20, 0, 0)
+	still.cars[1].rider_hp = 0
+	run(still, 1.0)
+	check(still.cars[1].vel == Vector2.ZERO, "a car that still works stops when its rider is gone")
+	still.free()
+
+
 func _test_ram() -> void:
 	print("ram")
 	var m := duel()
@@ -146,7 +183,9 @@ func _test_stalemate() -> void:
 	for c in m.cars:
 		c.car_hp = 0
 	m.cars[1].rider_hp = 40
-	run(m, 3)
+	run(m, Rules.WRECKED_TIME - 1.0)
+	check(m.scores[0] == 0, "both wrecked: a while to settle it themselves")
+	run(m, 1.5)
 	check(m.scores[0] == 1, "both wrecked: healthier rider wins")
 	m.free()
 
@@ -512,11 +551,29 @@ func _test_net(delay: float, loss: float) -> void:
 	check(fix[0] / fix[2] < 0.35, "own car runs smoothly")
 	check(p.host.game.round_no > 1 and agree[0] > agree[1] * 0.95, "rounds stay in step")
 	check(p.host.game.cars[1].rider_hp < 100 or p.host.game.scores != [0, 0], "fighting happens")
+	# Their own car breaks: the host drives it from now on.
+	fix[0] = 0.0
+	fix[2] = 0
+	var went := [0.0, p.host.game.cars[1].pos]
+	p.run(10.0, func() -> void:
+		if p.host.game.phase != JoustMatch.Phase.FIGHT:
+			return
+		p.host.game.cars[0].rider_hp = 100.0
+		p.host.game.cars[1].rider_hp = 100.0
+		p.host.game.cars[1].car_hp = 0.0
+		var c := p.client.game.cars[1]
+		fix[0] += c.shown_pos().distance_to(c.pos)
+		fix[2] += 1
+		went[0] += p.host.game.cars[1].pos.distance_to(went[1])
+		went[1] = p.host.game.cars[1].pos)
+	print("  own car broken: average hidden correction %.2f m over %.0f m" % [fix[0] / maxi(fix[2], 1), went[0]])
+	check(went[0] > 10.0 and fix[0] / maxi(fix[2], 1) < 0.5, "a broken car runs smoothly too")
 	# Stop everything and let the last packets land: both sides must match.
 	for l in p.links:
 		l.loss = 0.0
 	var worst := [0.0]
 	p.host.game.phase = JoustMatch.Phase.MATCH_END
+	p.host.game.haywire = false
 	for c in p.host.game.cars:
 		c.car_hp = 0.0
 	p.run(5.0)

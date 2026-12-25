@@ -35,6 +35,7 @@ func _ready() -> void:
 			var f := 784.0 if t < 0.09 else 1175.0
 			return (sin(TAU * f * t) + 0.3 * sin(TAU * f * 2.0 * t)) * exp(-t * 8.0) * 0.6),
 		"guard": _make(0.14, func(t: float) -> float: return _noise() * sin(PI * t / 0.14) * 0.35),
+		"zap": _make(0.18, func(t: float) -> float: return _noise() * (0.35 if fmod(t, 0.03) < 0.012 else 0.05) * exp(-t * 9.0)),
 		"parry": _make(0.9, func(t: float) -> float:
 			return (sin(TAU * 1568.0 * t) + 0.6 * sin(TAU * 2349.0 * t) + 0.3 * sin(TAU * 3951.0 * t)) * exp(-t * 5.0) * 0.45),
 		"cheer": _make_cheer(),
