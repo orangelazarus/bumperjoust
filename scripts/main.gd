@@ -20,7 +20,12 @@ var _again: Button
 var _menu_button: Button
 var _status: Label
 var _pause_touch: Button
-var _portal: Portal
+var _portal: Object           ## Portal in a browser, PoolDooks in a download.
+var _join: Control
+var _join_name: LineEdit
+var _join_code: LineEdit
+var _join_go: Button
+var _join_status: Label
 var _net: NetSession
 var _link: WebRTCLink
 var _was_captured := false
@@ -40,6 +45,9 @@ func _ready() -> void:
 	ui.add_child(_views)
 	_menu = _build_menu()
 	ui.add_child(_menu)
+	_join = _build_join()
+	_join.visible = false
+	ui.add_child(_join)
 	_pause = _build_pause()
 	ui.add_child(_pause)
 	_status = _text("", 26, Color(1, 0.87, 0.4))
@@ -56,6 +64,8 @@ func _ready() -> void:
 		_open_portal()
 	else:
 		show_menu()
+		if PoolDooks.available():
+			_join_from_command_line()
 
 
 # --- Online -------------------------------------------------------------------
@@ -82,6 +92,106 @@ func _on_portal(m: Dictionary) -> void:
 				_net.set_roster(m.ids)
 
 
+# Downloads have no page around them, so they have a screen for joining instead.
+
+func _show_join() -> void:
+	_menu.visible = false
+	_join.visible = true
+	_join_status.text = ""
+	_set_joining(false)
+	(_join_code if _join_name.text != "" else _join_name).grab_focus()
+
+
+func _set_joining(on: bool) -> void:
+	_join_go.disabled = on
+	_join_name.editable = not on
+	_join_code.editable = not on
+
+
+## BumperJoust -- --join=ABC123 --name=Alex   (--site= is for testing)
+func _join_from_command_line() -> void:
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--name="):
+			_join_name.text = a.trim_prefix("--name=")
+		elif a.begins_with("--join="):
+			_join_code.text = a.trim_prefix("--join=")
+	if _join_code.text != "":
+		_show_join()
+		_join_pressed()
+
+
+func _join_pressed() -> void:
+	if _portal:
+		return
+	var who := _join_name.text.strip_edges()
+	var code := PoolDooks.read_code(_join_code.text)
+	if who.length() < PoolDooks.NAME_MIN:
+		_join_status.text = "Your name needs at least %d characters." % PoolDooks.NAME_MIN
+		return
+	if code == "":
+		_join_status.text = "The share code is 6 letters and numbers."
+		return
+	_set_joining(true)
+	_join_status.text = "Joining..."
+	var pd := PoolDooks.new()
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--site="):
+			pd.site = a.trim_prefix("--site=")
+	pd.received.connect(_on_portal)
+	pd.lobby.connect(func(names: Array) -> void:
+		_join_status.text = "You're in!  Waiting for the host to start.\n%s" % ",  ".join(names))
+	pd.failed.connect(func(text: String) -> void:
+		_portal = null
+		pd.queue_free()
+		_set_joining(false)
+		_join_status.text = text)
+	pd.ended.connect(_end_download)
+	_portal = pd
+	add_child(pd)
+	pd.join(code, who)
+
+
+func _playing_download() -> bool:
+	return _portal is PoolDooks
+
+
+func _close_net() -> void:
+	if _net:
+		_link.close()
+		_net.queue_free()
+		_net = null
+		_link = null
+	_status.text = ""
+
+
+func _leave_download() -> void:
+	if _playing_download():
+		(_portal as PoolDooks).leave()
+		_portal = null
+	_close_net()
+	_join.visible = false
+	show_menu()
+
+
+## The session is over; the match may or may not have finished here.
+func _end_download(text: String) -> void:
+	if not _playing_download():
+		return
+	(_portal as PoolDooks).stop()
+	_portal = null
+	_close_net()
+	if _mode != "online":
+		_show_join()
+		_join_status.text = text + "."
+		return
+	_pause_title.text = text.to_upper()
+	_resume.visible = false
+	_again.visible = false
+	_menu_button.visible = true
+	_pause.visible = true
+	_menu_button.grab_focus()
+
+
 ## Also called again if the host changes, which starts the match afresh.
 func _join_online(m: Dictionary) -> void:
 	if _net:
@@ -89,12 +199,17 @@ func _join_online(m: Dictionary) -> void:
 		_net.queue_free()
 		start("attract")
 		_menu.visible = false
+		_join.visible = _playing_download()
 	var hosting: bool = m.me == m.host
 	_link = WebRTCLink.new("" if hosting else m.host)
 	_link.signal_out.connect(func(to: String, data: Dictionary) -> void:
 		_portal.post({"type": "signal", "to": to, "data": data}))
 	_net = NetSession.new()
-	_net.status.connect(func(text: String) -> void: _status.text = text)
+	_net.status.connect(func(text: String) -> void:
+		if _join.visible:
+			_join_status.text = text
+		else:
+			_status.text = text)
 	_net.ready_to_play.connect(_start_online)
 	_net.setup(_link, m.me, m.host, m.players, clampi(int(m.get("arena", 0)), 0, ArenaMap.ARENAS.size() - 1), clampi(int(m.get("clutter", 0)), 0, ArenaMap.CLUTTER.size() - 1))
 	add_child(_net)
@@ -112,6 +227,8 @@ func _start_online(info: Dictionary) -> void:
 	game.sfx = sfx
 	_add_view(game.cars[info.me])
 	_menu.visible = false
+	_join.visible = false
+	_status.text = ""
 	_pause.visible = false
 	_net.attach(game)
 
@@ -217,7 +334,7 @@ func _input(event: InputEvent) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if _mode == "attract":
+	if _mode == "attract" or (_mode == "online" and _net == null):
 		return
 	var pad_start: bool = event is InputEventJoypadButton and event.pressed and event.button_index == JOY_BUTTON_START
 	if event.is_action_pressed("ui_cancel") and event is InputEventKey or pad_start:
@@ -231,7 +348,7 @@ func _set_paused(on: bool) -> void:
 	_pause.visible = on
 	_pause_title.text = "OPTIONS" if _mode == "online" else "PAUSED"
 	_again.visible = _mode != "online"
-	_menu_button.visible = _mode != "online"
+	_menu_button.visible = _mode != "online" or _playing_download()
 	_resume.visible = true
 	if on:
 		_resume.grab_focus()
@@ -247,6 +364,11 @@ func _on_finished(_winner: Car) -> void:
 				for i in game.scores.size():
 					scores[_net.players[i].id] = game.scores[i]
 				_portal.post({"type": "result", "scores": scores})
+		elif _playing_download():
+			# The host reports the score and goes; don't wait to be told.
+			await get_tree().create_timer(3.0).timeout
+			if game == finished:
+				_end_download("Good joust")
 		return
 	await get_tree().create_timer(2.5).timeout
 	if game != finished:
@@ -270,6 +392,8 @@ func _build_menu() -> Control:
 	box.add_child(_button("duel", "Duel  -  you vs 1 CPU", start.bind("duel")))
 	box.add_child(_button("melee", "Melee  -  you vs 3 CPUs", start.bind("melee")))
 	box.add_child(_button("versus", "2 Players  -  split screen", start.bind("versus")))
+	if PoolDooks.available():
+		box.add_child(_button("online", "Join online game  -  pooldooks.com", _show_join))
 	var row := HBoxContainer.new()
 	row.alignment = BoxContainer.ALIGNMENT_CENTER
 	row.add_theme_constant_override("separation", 10)
@@ -284,8 +408,43 @@ func _build_menu() -> Control:
 	if not OS.has_feature("web"):
 		box.add_child(_button("quit", "Quit", get_tree().quit))
 	box.add_child(_gap(10))
-	box.add_child(_text("Solo / Player 1:  WASD drive,  mouse looks and aims lance\nPlayer 2:  arrows drive,  , and . aim lance\nGamepad:  left stick drive,  right stick looks and aims lance\nTouch:  left thumb drives,  right thumb looks\nEsc pauses", 16, Color(0.8, 0.78, 0.92)))
+	var touch := "Touch:  left thumb drives,  right thumb looks\n" if OS.has_feature("web") else ""
+	box.add_child(_text("Solo / Player 1:  WASD drive,  mouse looks and aims lance\nPlayer 2:  arrows drive,  , and . aim lance\nGamepad:  left stick drive,  right stick looks and aims lance\n" + touch + "Esc pauses", 16, Color(0.8, 0.78, 0.92)))
 	return root
+
+
+func _build_join() -> Control:
+	var root := _overlay(Color(0.04, 0.02, 0.08, 0.6))
+	var box: VBoxContainer = root.find_child("box", true, false)
+	box.add_child(_text("JOIN ONLINE GAME", 52, Color(1, 0.82, 0.35)))
+	box.add_child(_text("Someone starts a Bumper Joust game on pooldooks.com\nand gives you its share code.", 20, Color(0.9, 0.88, 1)))
+	box.add_child(_gap(8))
+	_join_name = _field("Your name", PoolDooks.saved_name())
+	_join_name.max_length = PoolDooks.NAME_MAX
+	box.add_child(_join_name)
+	_join_code = _field("Share code or invite link", "")
+	box.add_child(_join_code)
+	for field: LineEdit in [_join_name, _join_code]:
+		field.text_submitted.connect(func(_text: String) -> void: _join_pressed())
+	_join_go = _button("join", "Join", _join_pressed)
+	box.add_child(_join_go)
+	box.add_child(_button("back", "Back", _leave_download))
+	_join_status = _text("", 20, Color(1, 0.87, 0.4))
+	_join_status.custom_minimum_size.y = 60
+	box.add_child(_join_status)
+	box.add_child(_text("Players connect to the host directly, so you and the host can learn each other's IP address.", 14, Color(0.8, 0.78, 0.92)))
+	return root
+
+
+func _field(hint: String, value: String) -> LineEdit:
+	var e := LineEdit.new()
+	e.placeholder_text = hint
+	e.text = value
+	e.alignment = HORIZONTAL_ALIGNMENT_CENTER
+	e.custom_minimum_size = Vector2(360, 48)
+	e.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	e.add_theme_font_size_override("font_size", 20)
+	return e
 
 
 func _build_pause() -> Control:
@@ -298,7 +457,11 @@ func _build_pause() -> Control:
 	box.add_child(_look_sliders())
 	_again = _button("again", "Restart match", func() -> void: start(_mode))
 	box.add_child(_again)
-	_menu_button = _button("menu", "Main menu", show_menu)
+	_menu_button = _button("menu", "Main menu", func() -> void:
+		if _mode == "online":
+			_leave_download()
+		else:
+			show_menu())
 	box.add_child(_menu_button)
 	return root
 
