@@ -17,6 +17,7 @@ var steer := 0.0
 var aim := 0.0               ## Desired lance angle (world).
 var aim_pitch := 0.0         ## Desired tilt, up is positive.
 var jump := false            ## True for the one tick the button goes down.
+var block := false           ## Likewise.
 
 # Simulation state.
 var pos := Vector2.ZERO
@@ -30,6 +31,8 @@ var yaw_vel := 0.0
 var lance_angle := 0.0
 var lance_pitch := 0.0
 var lance_cooldown := 0.0
+var guard := 0.0             ## Seconds the guard stays up; 0 = down.
+var guard_wait := 0.0        ## Seconds until it can go up again.
 var lance_blocked := false   ## Someone is inside the lance's reach.
 var car_hp := Rules.MAX_HP
 var rider_hp := Rules.MAX_HP
@@ -46,6 +49,9 @@ var _fire: CPUParticles3D
 var _paint: StandardMaterial3D
 var _lift := 0.0
 var _jump_wait := 0.0
+var _shield: Node3D
+var _shield_mat: StandardMaterial3D
+var _flash := 0.0
 var _drift_y := 0.0
 var _slope := 0.0
 var _drift := Vector2.ZERO   ## Online: hides corrections by easing them in.
@@ -103,6 +109,10 @@ func reset(p_pos: Vector2, p_heading: float) -> void:
 	grounded = true
 	jumps = Rules.JUMP_START
 	jump = false
+	block = false
+	guard = 0.0
+	guard_wait = 0.0
+	_flash = 0.0
 	_jump_wait = 0.0
 	lance_pitch = 0.0
 	aim_pitch = 0.0
@@ -140,6 +150,13 @@ func integrate(dt: float) -> void:
 	if alive():
 		lance_angle = rotate_toward(lance_angle, aim, lance_turn() * dt)
 		lance_pitch = move_toward(lance_pitch, clampf(aim_pitch, Rules.PITCH_DOWN, Rules.PITCH_UP), lance_turn() * dt)
+
+	guard = maxf(0.0, guard - dt)
+	guard_wait = maxf(0.0, guard_wait - dt)
+	if block and guard_wait <= 0.0 and alive():
+		guard = Rules.GUARD_TIME
+		guard_wait = Rules.GUARD_WAIT
+	block = false
 
 	_jump_wait = Rules.JUMP_BUFFER if jump else maxf(0.0, _jump_wait - dt)
 	jump = false
@@ -222,6 +239,20 @@ func hurt_rider(amount: float) -> void:
 		rider_hp = 0.0
 
 
+## What my guard does to a strike travelling along `dir`; see Rules.block().
+func guard_against(dir: Vector3) -> Dictionary:
+	if guard <= 0.0 or not alive():
+		return {"share": 0.0, "perfect": false}
+	return Rules.block(lance_dir3().angle_to(-dir), Rules.GUARD_TIME - guard, wrecked())
+
+
+## The guard stopped something: it is ready again sooner.
+func guarded(perfect: bool) -> void:
+	guard = 0.0
+	guard_wait = Rules.GUARD_WAIT_HIT
+	_flash = 1.0 if perfect else 0.5
+
+
 ## Kick the body visually in the direction of a hit.
 func jolt(dir: Vector2, strength: float) -> void:
 	_tilt = (_tilt + dir.rotated(-heading) * strength * 0.02).limit_length(0.4)
@@ -258,12 +289,12 @@ func ease_from(old_pos: Vector2, old_heading: float, old_y: float) -> void:
 		_drift_y = 0.0
 
 
-const PACKED := 18
+const PACKED := 20
 
 func pack() -> PackedFloat32Array:
 	return PackedFloat32Array([pos.x, pos.y, vel.x, vel.y, heading, yaw_vel, lance_angle,
 		lance_cooldown, car_hp, rider_hp, throttle, steer, aim,
-		y, vy, lance_pitch, aim_pitch, jumps])
+		y, vy, lance_pitch, aim_pitch, jumps, guard, guard_wait])
 
 
 func unpack(f: PackedFloat32Array, at: int) -> void:
@@ -283,6 +314,8 @@ func unpack(f: PackedFloat32Array, at: int) -> void:
 	lance_pitch = f[at + 15]
 	aim_pitch = f[at + 16]
 	jumps = int(f[at + 17])
+	guard = f[at + 18]
+	guard_wait = f[at + 19]
 	grounded = vy <= 0.0 and y <= map.ground(pos, y) + 0.02
 	jump = false
 	_jump_wait = 0.0
@@ -306,14 +339,21 @@ func sync_visuals(dt: float) -> void:
 	_body.position.y = absf(_slope) * 0.5
 
 	var up := 0.0
-	if lance_cooldown > 0.1:
+	if guard > 0.0:
+		up = 1.1
+	elif lance_cooldown > 0.1:
 		up = 0.75
 	elif lance_blocked:
 		up = 0.55
 	_lift = lerpf(_lift, up, 1.0 - exp(-14.0 * dt))
 	_lance_pivot.rotation.y = -(lance_angle - shown_heading())
 	_lance.rotation.z = lance_pitch + _lift
-	_guide.visible = is_human and alive() and lance_cooldown <= 0.1
+	_flash = move_toward(_flash, 0.0, dt * 2.5)
+	_shield.visible = alive() and (guard > 0.0 or _flash > 0.0)
+	_shield.rotation.z = lance_pitch
+	_shield.scale = Vector3.ONE * (1.0 + _flash * 0.5)
+	_shield_mat.albedo_color = Color(0.45, 0.8, 1.0, 0.55).lerp(Color(1.0, 0.95, 0.6, 0.95), _flash)
+	_guide.visible = is_human and alive() and lance_cooldown <= 0.1 and guard <= 0.0
 
 	if is_inside_tree():
 		if _smoke.emitting != (car_hp < 50.0):
@@ -428,6 +468,23 @@ func _build() -> void:
 	gm.albedo_color = Color(color.lightened(0.5), 0.35)
 	_guide = _mesh(_lance, beam, gm, Vector3(Rules.LANCE_LENGTH + 4.6, 0, 0))
 	_guide.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+	# Raised guard: a see-through shield facing the way the lance points.
+	_shield = Node3D.new()
+	_shield.visible = false
+	_lance_pivot.add_child(_shield)
+	_shield_mat = StandardMaterial3D.new()
+	_shield_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_shield_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_shield_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	var dome := SphereMesh.new()
+	dome.radius = 1.0
+	dome.height = 2.0
+	_mesh(_shield, dome, _shield_mat, Vector3(1.35, 0, 0), Vector3(0.22, 1.0, 1.0)).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var rim := TorusMesh.new()
+	rim.inner_radius = 0.93
+	rim.outer_radius = 1.05
+	_mesh(_shield, rim, chrome, Vector3(1.35, 0, 0)).rotation.z = PI / 2
 
 	_smoke = _puffs(Color(0.25, 0.25, 0.27, 0.5), 1.4, 0.5)
 	_fire = _puffs(Color(1.0, 0.45, 0.1, 0.8), 0.5, 0.3)

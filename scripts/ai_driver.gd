@@ -6,11 +6,11 @@ extends RefCounted
 enum Mode { CHARGE, RETREAT, UNSTICK }
 
 ## Per difficulty: lance wobble (radians), steering lead (0..1), run-up (metres),
-## chance of jumping a lance, height aimed at (1.6 and up is the face).
+## chance of jumping a lance, chance of blocking it otherwise, height aimed at (1.6 and up is the face).
 const LEVELS := [
-	{"wobble": 0.26, "lead": 0.2, "runup": 11.0, "gas": 0.8, "jump": 0.15, "height": 1.35},
-	{"wobble": 0.13, "lead": 0.7, "runup": 16.0, "gas": 1.0, "jump": 0.4, "height": 1.45},
-	{"wobble": 0.05, "lead": 1.0, "runup": 20.0, "gas": 1.0, "jump": 0.7, "height": 1.7},
+	{"wobble": 0.26, "lead": 0.2, "runup": 11.0, "gas": 0.8, "jump": 0.15, "block": 0.1, "height": 1.35},
+	{"wobble": 0.13, "lead": 0.7, "runup": 16.0, "gas": 1.0, "jump": 0.35, "block": 0.25, "height": 1.45},
+	{"wobble": 0.05, "lead": 1.0, "runup": 20.0, "gas": 1.0, "jump": 0.5, "block": 0.45, "height": 1.7},
 ]
 
 var level: Dictionary
@@ -23,6 +23,7 @@ var _clock := randf() * 20.0
 var _retarget := 0.0
 var _flank := 0.0           ## Seconds spent circling a wreck on this approach.
 var _threat: Car            ## Whose lance I have already decided about.
+var _block_in := -1.0       ## Seconds until I raise my guard; below 0: not planned.
 var _way := Vector2.ZERO    ## Next point on the route, worked out now and then.
 var _way_age := 99.0
 var _direct := true
@@ -50,7 +51,7 @@ func think(car: Car, cars: Array[Car], dt: float) -> void:
 	car.aim = to.angle() + wobble
 	var level_y: float = level.height
 	car.aim_pitch = atan2(target.y + level_y - car.y - Rules.LANCE_HEIGHT, maxf(dist, 1.0)) + wobble * 0.3
-	_dodge(car, cars)
+	_dodge(car, cars, dt)
 
 	match mode:
 		Mode.CHARGE:
@@ -121,16 +122,17 @@ func _start_retreat(car: Car) -> void:
 				break
 
 
-## Hop over a level lance that is about to arrive. Each one is judged once.
-func _dodge(car: Car, cars: Array[Car]) -> void:
+## Hop over or block a lance that is about to arrive. Each one is judged once.
+func _dodge(car: Car, cars: Array[Car], dt: float) -> void:
+	if _block_in >= 0.0:
+		_block_in -= dt
+		car.block = _block_in < 0.0
 	if _threat:
 		if not _threat.alive() or _threat.pos.distance_to(car.pos) > 14.0 or _threat.lance_cooldown > 0.0:
 			_threat = null
 		return
-	if car.jumps == 0 or not car.grounded or car.wrecked():
-		return
 	for c in cars:
-		if c == car or not c.alive() or absf(c.y - car.y) > 0.8 or c.lance_pitch > 0.15:
+		if c == car or not c.alive() or c.lance_cooldown > 0.0 or absf(c.y - car.y) > 4.0:
 			continue
 		var to_me := car.pos - c.pos
 		var closing := (c.vel - car.vel).dot(to_me.normalized())
@@ -139,7 +141,11 @@ func _dodge(car: Car, cars: Array[Car]) -> void:
 		var arrives := (to_me.length() - Rules.LANCE_LENGTH - Rules.CAR_RADIUS) / closing
 		if arrives > 0.0 and arrives < 0.24:
 			_threat = c
-			car.jump = randf() < level.jump
+			var can_jump := car.jumps > 0 and car.grounded and not car.wrecked() and absf(c.y - car.y) < 0.8 and c.lance_pitch < 0.15
+			if can_jump and randf() < level.jump:
+				car.jump = true
+			elif randf() < level.block:
+				_block_in = maxf(0.0, arrives - randf_range(0.04, 0.2))
 			return
 
 

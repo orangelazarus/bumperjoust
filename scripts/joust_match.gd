@@ -32,6 +32,7 @@ var _hitstop := 0.0
 var _toughness := 1.0
 var _count := 0
 var _stalemate := 0.0
+var _late: Array[Dictionary] = []  ## Strikes waiting for a remote player's block.
 
 
 func _init(p_map: ArenaMap = null) -> void:
@@ -65,6 +66,7 @@ func start_round() -> void:
 	clock = ROUND_TIME * clampf(map.half_x / 30.0, 1.0, 1.5)
 	_stalemate = 0.0
 	_hitstop = 0.0
+	_late.clear()
 
 
 func _physics_process(dt: float) -> void:
@@ -103,6 +105,7 @@ func step(dt: float) -> void:
 			car.steer = 0.0
 		_move(car, dt)
 	_pickups(dt)
+	_settle_late(dt)
 	_lances()
 	for i in cars.size():
 		for j in range(i + 1, cars.size()):
@@ -129,8 +132,11 @@ func advance(dt: float) -> void:
 func _move(car: Car, dt: float) -> void:
 	if phase == Phase.COUNTDOWN:
 		car.jump = false
+		car.block = false
 	var had := car.jumps
 	car.integrate(dt)
+	if car.guard >= Rules.GUARD_TIME:
+		_play("guard", car.pos, 0.35)
 	if car.jumps < had:
 		_play("jump", car.pos, 0.6)
 	_walls(car)
@@ -282,7 +288,7 @@ func _lances() -> void:
 		for b in cars:
 			if b == a or not b.alive():
 				continue
-			if not replica and a.lance_cooldown <= 0.0 and phase == Phase.FIGHT:
+			if not replica and a.lance_cooldown <= 0.0 and a.guard <= 0.0 and phase == Phase.FIGHT:
 				var closing := Rules.closing_speed(a.vel3(), b.vel3(), dir)
 				if closing > Rules.STRIKE_MIN_SPEED:
 					var touch := _contact(a, b)
@@ -299,7 +305,22 @@ func _lances() -> void:
 		if map.lance_obstructed(a.lance_origin(), a.lance_origin() + dir * Rules.LANCE_LENGTH):
 			a.lance_blocked = true
 	for s in strikes:
-		_apply_strike(s.a, s.b, s.dir, s.closing, s.offset, s.height, s.wreck)
+		if s.b.driver is RemoteDriver and s.b.guard <= 0.0:
+			# Their block may be on its way.
+			s.a.lance_cooldown = Rules.STRIKE_COOLDOWN
+			s.left = Rules.LATE_GUARD
+			_late.append(s)
+		else:
+			_apply_strike(s.a, s.b, s.dir, s.closing, s.offset, s.height, s.wreck)
+
+
+func _settle_late(dt: float) -> void:
+	for s: Dictionary in _late.duplicate():
+		s.left -= dt
+		if s.left <= 0.0 or s.b.guard > 0.0:
+			_late.erase(s)
+			if phase == Phase.FIGHT and s.b.alive():
+				_apply_strike(s.a, s.b, s.dir, s.closing, s.offset, s.height, s.wreck)
 
 
 func _apply_strike(a: Car, b: Car, dir3: Vector3, closing: float, offset: float, height: float, from_wreck: bool) -> void:
@@ -310,6 +331,14 @@ func _apply_strike(a: Car, b: Car, dir3: Vector3, closing: float, offset: float,
 	if from_wreck:
 		dmg.rider *= Rules.WRECK_LANCE_DAMAGE
 		dmg.car *= Rules.WRECK_LANCE_DAMAGE
+	var held := b.guard_against(dir3)
+	if held.share > 0.0:
+		_fx("guarded", [cars.find(b), held.perfect])
+	if held.perfect:
+		_throw_back(a, b, dir, closing, dmg)
+		return
+	dmg.rider *= 1.0 - held.share
+	dmg.car *= 1.0 - held.share
 	var was_alive := b.alive()
 	var was_wrecked := b.wrecked()
 	b.hurt_rider(dmg.rider)
@@ -336,7 +365,9 @@ func _apply_strike(a: Car, b: Car, dir3: Vector3, closing: float, offset: float,
 		_play("crunch", at, power)
 	_sparks(Vector3(at.x, b.y + clampf(height, 0.3, Rules.BODY_TOP), at.y), int(12 + 40 * power))
 	var label := "%d" % roundi(dmg.rider if clean else dmg.car)
-	if clean and fall > 6.0 and dir3.y < -0.25:
+	if held.share > 0.0:
+		label = "BLOCKED %d%%  %s" % [roundi(held.share * 100.0), label]
+	elif clean and fall > 6.0 and dir3.y < -0.25:
 		label = "FROM ABOVE! " + label
 	elif dmg.face:
 		label = "IN THE FACE! " + label
@@ -348,6 +379,29 @@ func _apply_strike(a: Car, b: Car, dir3: Vector3, closing: float, offset: float,
 		label += " glance"
 	_popup(_over(b), label, a.color.lightened(0.55), 1.0 + power * 0.5)
 	_after_damage(b, was_alive, was_wrecked, dir, closing)
+
+
+## A perfect block: the strike hits whoever made it.
+func _throw_back(a: Car, b: Car, dir: Vector2, closing: float, dmg: Dictionary) -> void:
+	a.lance_cooldown = Rules.STRIKE_COOLDOWN
+	a.since_contact = 0.0
+	b.since_contact = 0.0
+	a.vel -= dir * closing * 0.5
+	var power := clampf(closing / 28.0, 0.3, 1.0)
+	_hitstop = maxf(_hitstop, power * 0.12)
+	_shake(a.pos, power)
+	_play("parry", b.pos, 1.0)
+	_jolt(a, -dir, closing)
+	var at := b.pos - dir * 1.4
+	_sparks(Vector3(at.x, b.y + Rules.LANCE_HEIGHT, at.y), int(20 + 40 * power))
+	_popup(_over(b), "PERFECT BLOCK!", Color(1.0, 0.95, 0.6), 1.6)
+	if not a.alive():
+		return  # Both lances landed at once.
+	var was_wrecked := a.wrecked()
+	a.hurt_rider(dmg.rider)
+	a.hurt_car(dmg.car)
+	_popup(_over(a), "%d back!" % roundi(maxf(dmg.rider, dmg.car)), b.color.lightened(0.55), 1.3)
+	_after_damage(a, true, was_wrecked, -dir, closing)
 
 
 func _bump(a: Car, b: Car) -> void:
@@ -503,6 +557,8 @@ func show_effect(kind: String, args: Array) -> void:
 			message.emit(args[0], args[1])
 		"jolt":
 			cars[args[0]].jolt(args[1], args[2])
+		"guarded":
+			cars[args[0]].guarded(args[1])
 		"unseat":
 			cars[args[0]].unseat(args[1], args[2])
 		"won":
