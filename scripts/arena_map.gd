@@ -12,11 +12,18 @@ const NORMALS: Array[Vector2] = [
 ]
 
 ## Half width, half depth, and how much is cut off each corner (metres).
+## Decks are [x, z, width, depth, height]. Ramps are [x, z, width, depth, low,
+## high, uphill x] and climb along x. Both are given by their centre, are solid
+## down to the floor, and appear twice: once as written, once turned half round.
 const ARENAS := [
-	{"name": "Classic", "x": 30.0, "z": 21.0, "corner": 9.0},
-	{"name": "Grand", "x": 44.0, "z": 31.0, "corner": 13.0},
-	{"name": "Colossal", "x": 60.0, "z": 42.0, "corner": 18.0},
-	{"name": "Tiltyard", "x": 50.0, "z": 14.0, "corner": 5.0},
+	{"name": "Classic", "x": 30.0, "z": 21.0, "corner": 9.0,
+		"decks": [[0, 0, 12, 10, 2.4]], "ramps": [[10, 0, 8, 7, 0, 2.4, -1]]},
+	{"name": "Grand", "x": 44.0, "z": 31.0, "corner": 13.0,
+		"decks": [[18, -13, 10, 10, 3.0]], "ramps": [[8.5, -13, 9, 6, 0, 3.0, 1], [27.5, -13, 9, 6, 0, 3.0, -1]]},
+	{"name": "Colossal", "x": 60.0, "z": 42.0, "corner": 18.0,
+		"decks": [[0, 0, 32, 18, 2.4], [0, 0, 8, 8, 4.8]], "ramps": [[20, 0, 8, 8, 0, 2.4, -1], [7.5, 0, 7, 6, 2.4, 4.8, -1]]},
+	{"name": "Tiltyard", "x": 50.0, "z": 14.0, "corner": 5.0,
+		"decks": [[0, 0, 18, 5.5, 2.4]], "ramps": [[13, 0, 8, 5.5, 0, 2.4, -1]]},
 ]
 const CLUTTER: Array[String] = ["None", "A few", "Lots"]
 
@@ -30,7 +37,40 @@ class Obstacle extends RefCounted:
 	var radius: float
 	var kind: Kind
 
+	func top() -> float:
+		return 2.65 if kind == Kind.PILLAR else 1.0
 
+
+## A deck or a ramp.
+class Solid extends RefCounted:
+	var rect: Rect2
+	var low: float
+	var high: float
+	var uphill := 0.0        ## +1 or -1 along x; 0 for a deck.
+
+	func height_at(p: Vector2) -> float:
+		if uphill == 0.0:
+			return high
+		var t := clampf((p.x - rect.position.x) / rect.size.x, 0.0, 1.0)
+		return lerpf(low, high, t if uphill > 0.0 else 1.0 - t)
+
+	func nearest(p: Vector2) -> Vector2:
+		return p.clamp(rect.position, rect.end)
+
+	func foot() -> Vector2:
+		return rect.get_center() - Vector2(uphill * (rect.size.x * 0.5 + 2.5), 0)
+
+	func head() -> Vector2:
+		return rect.get_center() + Vector2(uphill * (rect.size.x * 0.5 + 1.5), 0)
+
+
+class Pickup extends RefCounted:
+	var pos: Vector2
+	var wait := 0.0          ## Seconds until it is back; 0 = there.
+
+
+var solids: Array[Solid] = []
+var pickups: Array[Pickup] = []
 var half_x: float
 var half_z: float
 var corner: float
@@ -44,6 +84,54 @@ func _init(arena := 0, p_clutter := 0) -> void:
 	half_z = a.z
 	corner = a.corner
 	clutter = p_clutter
+	for d: Array in a.decks:
+		_add_solid(Rect2(d[0] - d[2] * 0.5, d[1] - d[3] * 0.5, d[2], d[3]), d[4], d[4], 0.0)
+	for r: Array in a.ramps:
+		_add_solid(Rect2(r[0] - r[2] * 0.5, r[1] - r[3] * 0.5, r[2], r[3]), r[4], r[5], r[6])
+
+
+## The Classic arena without its hill.
+static func flat() -> ArenaMap:
+	var m := ArenaMap.new()
+	m.solids.clear()
+	return m
+
+
+func _add_solid(rect: Rect2, low: float, high: float, uphill: float) -> void:
+	for turn: float in [1.0, -1.0]:
+		var s := Solid.new()
+		s.rect = rect if turn > 0.0 else Rect2(-rect.end, rect.size)
+		s.low = low
+		s.high = high
+		s.uphill = uphill * turn
+		if turn > 0.0 or s.rect != rect:
+			solids.append(s)
+
+
+## Height of the surface under `p` for something whose wheels are at `y`.
+## Anything more than a step above it is a wall, not a floor.
+func ground(p: Vector2, y := INF) -> float:
+	var best := 0.0
+	for s in solids:
+		if s.rect.has_point(p):
+			var h := s.height_at(p)
+			if h > best and h <= y + Rules.STEP:
+				best = h
+	return best
+
+
+## The first solid that a car at height `y` would run into on the way, or null.
+func barrier(from: Vector2, y: float, to: Vector2) -> Solid:
+	if solids.is_empty():
+		return null
+	var n := ceili(from.distance_to(to))
+	for i in range(1, n + 1):
+		var p := from.lerp(to, float(i) / n)
+		for s in solids:
+			if s.rect.has_point(p) and s.height_at(p) > y + Rules.STEP:
+				return s
+		y = ground(p, y)
+	return null
 
 
 ## Distance from the centre to the wall whose outward normal is n.
@@ -107,6 +195,36 @@ func scatter(rng: RandomNumberGenerator) -> void:
 				obstacles.append(o)
 				obstacles.append(twin)
 				break
+	_scatter_pickups(rng, area)
+
+
+## One on each top deck, worth the climb, and the rest at random on the floor.
+func _scatter_pickups(rng: RandomNumberGenerator, area: float) -> void:
+	pickups.clear()
+	var highest := 0.0
+	for s in solids:
+		highest = maxf(highest, s.high)
+	for s in solids:
+		if s.uphill == 0.0 and s.high == highest:
+			_add_pickup(s.rect.get_center())
+	for i in 1 + roundi(area / 3500.0):
+		for attempt in 40:
+			var p := Vector2(rng.randf_range(-half_x, half_x), rng.randf_range(-half_z, half_z))
+			if clamp_inside(p, 3.0) == p and p.length() > 4.0 and _off_solids(p, 2.0) and push_out(p, 2.0) == p:
+				if pickups.all(func(q: Pickup) -> bool: return q.pos.distance_to(p) > 8.0):
+					_add_pickup(p)
+					_add_pickup(-p)
+					break
+
+
+func _add_pickup(p: Vector2) -> void:
+	var k := Pickup.new()
+	k.pos = p
+	pickups.append(k)
+
+
+func _off_solids(p: Vector2, margin: float) -> bool:
+	return solids.all(func(s: Solid) -> bool: return s.nearest(p).distance_to(p) >= margin)
 
 
 func _fits(o: Obstacle) -> bool:
@@ -114,6 +232,11 @@ func _fits(o: Obstacle) -> bool:
 		return false
 	if o.pos.length() < o.radius + GAP * 0.5:
 		return false  # Would touch its own twin.
+	if not _off_solids(o.pos, o.radius + GAP):
+		return false
+	for s in solids:
+		if s.uphill != 0.0 and o.pos.distance_to(s.foot()) < o.radius + GAP + 1.0:
+			return false  # Leave a way onto the ramps.
 	for i in 4:
 		if o.pos.distance_to(spawn(i, 4)) < o.radius + SPAWN_CLEAR:
 			return false
@@ -132,13 +255,66 @@ func push_out(p: Vector2, margin: float) -> Vector2:
 	return p
 
 
-## True if a pillar stands between two points. Other obstacles are too low.
-func lance_obstructed(from: Vector2, to: Vector2) -> bool:
+## True if a pillar, deck or ramp is in the way of a lance. Points are (x, height, z).
+func lance_obstructed(from: Vector3, to: Vector3) -> bool:
+	var a := Vector2(from.x, from.z)
+	var b := Vector2(to.x, to.z)
 	for o in obstacles:
 		if o.kind == Kind.PILLAR:
-			if Geometry2D.get_closest_point_to_segment(o.pos, from, to).distance_to(o.pos) < o.radius:
+			var p := Geometry2D.get_closest_point_to_segment(o.pos, a, b)
+			if p.distance_to(o.pos) < o.radius:
+				var t := a.distance_to(p) / maxf(a.distance_to(b), 0.001)
+				if lerpf(from.y, to.y, t) < o.top():
+					return true
+	for s in solids:
+		if s.nearest(a).distance_to(a) > Rules.LANCE_LENGTH:
+			continue
+		for i in range(1, 7):
+			var q := from.lerp(to, i / 6.0)
+			var flat_q := Vector2(q.x, q.z)
+			if s.rect.has_point(flat_q) and s.height_at(flat_q) > q.y + 0.05:
 				return true
 	return false
+
+
+## Next place to head for on the way to `goal`, which is at height `goal_y`:
+## straight there if nothing is in the way, else a ramp or the corner of a deck.
+func route(from: Vector2, y: float, goal: Vector2, goal_y: float) -> Vector2:
+	if solids.is_empty():
+		return goal
+	if goal_y > y + Rules.STEP:
+		# Climb one storey at a time.
+		var best_ramp: Solid = null
+		var best := INF
+		for s in solids:
+			if s.uphill == 0.0 or s.high > goal_y + Rules.STEP:
+				continue
+			if s.rect.has_point(from) and y > s.low + 0.1:
+				return s.head()
+			if absf(y - s.low) < Rules.STEP:
+				var d := from.distance_to(s.foot()) + s.head().distance_to(goal)
+				if d < best:
+					best = d
+					best_ramp = s
+		if best_ramp:
+			var foot := best_ramp.foot()
+			# Close enough and lined up: go for the top.
+			var beyond := (foot.x - from.x) * best_ramp.uphill
+			if absf(from.y - foot.y) < best_ramp.rect.size.y * 0.5 - 0.8 and beyond > -3.0:
+				return best_ramp.head()
+			goal = foot
+	var wall := barrier(from, y, goal)
+	if wall == null:
+		return goal
+	var way := goal
+	var shortest := INF
+	var box := wall.rect.grow(2.4)
+	for c: Vector2 in [box.position, box.end, Vector2(box.position.x, box.end.y), Vector2(box.end.x, box.position.y)]:
+		var d := from.distance_to(c) + c.distance_to(goal)
+		if d < shortest and from.distance_to(c) > 1.5 and barrier(from, y, c) == null:
+			shortest = d
+			way = c
+	return way
 
 
 ## Where to steer to reach `goal` without hitting anything on the way.

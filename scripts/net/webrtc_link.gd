@@ -9,7 +9,7 @@ extends NetLink
 
 signal signal_out(to: String, data: Dictionary)
 
-const VERSION := 1
+const VERSION := 1             ## Of the introduction, not of the game; see NetSession.RULES.
 const ICE := {"iceServers": [{"urls": ["stun:stun.l.google.com:19302", "stun:stun.cloudflare.com:3478"]}]}
 const GATHER_LIMIT := 2.5
 const CALL_LIMIT := 14.0

@@ -13,13 +13,16 @@ Bumper cars with lances. Made with Godot 4.8 (standard build, no C#). No externa
 - **Rider** health at zero: you are unseated and out. **Car** health at zero: you cannot drive, but you can still aim.
 - Lance damage depends on closing speed *along the lance*, whoever is moving. The faster you charge a parked wreck's lance, the more it hurts you.
 - A wreck is the underdog: its lance swings about half as fast and does 75% damage. Circle around it and strike from the side.
-- Lance line through the rider: a clean hit, mostly rider damage. Off-centre: a glance, mostly car damage.
+- Lance line through the rider: a clean hit, mostly rider damage. Off-centre or low: a glance, mostly car damage.
+- **In the face:** tilt the lance up a little and hit the helmet for 40% more. A little too much and it goes over their head.
+- **Jump** over a lance, a tyre stack or a whole car. Each jump costs a point. You start a round with one and can hold three; green arrows give one each and come back after a few seconds. In the air you cannot accelerate or turn much.
+- **From above:** drive or jump off a deck with the lance pointing down. Falling is speed like any other, so the further you fall, the harder it hits. Landing on a car stomps it, too.
 - Rams damage cars, mainly the one being hit. Ramming a wreck partly hurts its rider.
 - First to 3 rounds. If everyone is wrecked, or time runs out, the healthiest rider wins.
 
 ## Arenas
 
-Classic, Grand, Colossal and Tiltyard (long and narrow). Obstacles can be off, a few or lots, and are placed at random each round:
+Classic (a hill in the middle), Grand (two decks), Colossal (two storeys) and Tiltyard (long and narrow, with a raised track along the centre). Ramps lead up, and every edge is a way down. The top deck always has a jump point on it. Obstacles can be off, a few or lots, and are placed at random each round:
 
 - **Pillars** block lances.
 - **Tyre stacks** soak up your speed. Lances pass over them.
@@ -27,11 +30,12 @@ Classic, Grand, Colossal and Tiltyard (long and narrow). Obstacles can be off, a
 
 ## Controls
 
-| | Drive | Lance |
-|---|---|---|
-| Solo / Player 1 | WASD | mouse turns the camera and the lance follows, or Q / E |
-| Player 2 | arrows | `,` / `.` |
-| Gamepad | left stick | right stick turns the camera and the lance follows |
+| | Drive | Lance | Jump |
+|---|---|---|---|
+| Solo / Player 1 | WASD | mouse turns the camera and the lance follows, up and down too; or Q / E and R / F | Space |
+| Player 2 | arrows | `,` / `.` and `;` / `/` | Enter |
+| Gamepad | left stick | right stick turns the camera and the lance follows | A or RB |
+| Touch | left thumb | right thumb | tap the right side |
 
 With a mouse or gamepad, driving is relative to the camera: forward is where you look. With Q / E aiming, the camera follows the car and WASD steers it directly.
 
@@ -49,9 +53,9 @@ Esc or Start pauses. With two players, a single gamepad goes to Player 2.
 
 ## Online
 
-One player hosts, normally in their browser: it runs the only real copy of the match and sends snapshots 30 times a second. The others send steering and aim, nothing else, so an altered client can't move faster, swing faster or claim hits. (The host could cheat, and has no delay.) Each client moves every car forward locally and corrects to the snapshots, so your own car responds at once.
+One player hosts, normally in their browser: it runs the only real copy of the match and sends snapshots 30 times a second. The others send steering, aim and jump presses, nothing else, so an altered client can't move faster, swing faster or claim hits. (The host could cheat, and has no delay.) Each client moves every car forward locally and corrects to the snapshots, so your own car responds at once.
 
-- `scripts/net/net_session.gd`: host and client. `remote_driver.gd`: a remote player's input, checked.
+- `scripts/net/net_session.gd`: host and client. Raise `RULES` when a change means old and new versions cannot play together. `remote_driver.gd`: a remote player's input, checked.
 - `scripts/net/webrtc_link.gd`: direct connections between players. There is no relay, so a strict firewall or mobile network can prevent a connection.
 - `scripts/net/portal.gd`: messages to and from the page that embeds the game.
 - `scripts/net/pooldooks.gd`: the same messages for the downloaded game, which signs in as a guest and asks the site itself. For testing: `BumperJoust -- --join=ABC123 --name=Alex --site=http://localhost:3000`.

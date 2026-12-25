@@ -12,6 +12,18 @@ const TURN_RATE := 2.5
 const WRECK_FRICTION := 5.0
 const HURT_POWER_LOSS := 0.25 ## Engine power lost as the car nears zero.
 
+# --- Height ---
+const GRAVITY := 22.0
+const JUMP_SPEED := 9.6      ## Peak 2.1 m: clears a level lance (1.4 m) for almost half a second.
+const JUMP_START := 1        ## Jump points at the start of a round.
+const JUMP_MAX := 3
+const JUMP_BUFFER := 0.12    ## Pressing this long before landing still counts.
+const PICKUP_RADIUS := 1.9
+const PICKUP_RESPAWN := 9.0
+const STEP := 0.6            ## Ledges lower than this are driven up, not hit.
+const STACK := 1.6           ## A car this far above another is clear of it.
+const STOMP_BOUNCE := 5.0
+
 # --- Bodies ---
 const CAR_RADIUS := 1.2
 const CAR_BOUNCE := 0.65
@@ -26,11 +38,21 @@ const LANCE_TURN := 2.3      ## rad/s. Limited, so a wreck can be flanked.
 const STRIKE_COOLDOWN := 0.8
 const STRIKE_KICK := 0.2      ## Share of closing speed each car loses. Low, so rams follow through.
 const CLEAN_OFFSET := 0.55   ## Lance line passes this near the rider = clean hit.
+const LANCE_HEIGHT := 1.42   ## Above the car's wheels.
+const PITCH_UP := 0.6        ## How far the lance tilts (radians).
+const PITCH_DOWN := -1.1
+## Heights above the target's wheels. Below RIDER_LOW is car, above BODY_TOP is air.
+const RIDER_LOW := 0.9
+const BODY_TOP := 2.1
+const FACE_LOW := 1.6
+const FACE_HIGH := 2.0
+const FACE_OFFSET := 0.3
+const FACE_DAMAGE := 1.4
 
 # --- Damage ---
 const MAX_HP := 100.0
 const STRIKE_MIN_SPEED := 3.0
-const STRIKE_DAMAGE := 1.5   ## Per m/s of closing speed above the minimum.
+const STRIKE_DAMAGE := 1.9   ## Per m/s of closing speed above the minimum.
 const RAM_MIN_SPEED := 4.0
 const RAM_DAMAGE := 3.3
 const RAM_SELF := 0.25       ## Share of a ram that comes back at the rammer.
@@ -43,17 +65,21 @@ const WRECK_SPILL := 0.5     ## Ram damage to a dead car reaches the rider at th
 ## Speed at which the lance is being driven into the target. It uses RELATIVE
 ## velocity, so it makes no difference who is moving: charging onto a parked
 ## lance is as fast a hit as being charged. (Wrecks then deal WRECK_LANCE_DAMAGE.) Pointing the lance away
-## from the line of the charge lowers it by the cosine of the error.
-static func closing_speed(holder_vel: Vector2, target_vel: Vector2, lance_dir: Vector2) -> float:
+## from the line of the charge lowers it by the cosine of the error. Falling is
+## speed like any other, so a stab from above is as hard as the drop was long.
+static func closing_speed(holder_vel: Vector3, target_vel: Vector3, lance_dir: Vector3) -> float:
 	return (holder_vel - target_vel).dot(lance_dir)
 
 
-## Returns {rider, car, clean} for a lance strike.
-static func strike_damage(closing: float, offset: float) -> Dictionary:
+## Returns {rider, car, clean, face} for a lance strike whose line passes the
+## target's middle `offset` to one side, `height` above its wheels.
+static func strike_damage(closing: float, offset: float, height := LANCE_HEIGHT) -> Dictionary:
 	var base := maxf(0.0, closing - STRIKE_MIN_SPEED) * STRIKE_DAMAGE
-	if absf(offset) <= CLEAN_OFFSET:
-		return {"rider": base, "car": base * 0.6, "clean": true}
-	return {"rider": base * 0.25, "car": base * 1.2, "clean": false}
+	if absf(offset) <= CLEAN_OFFSET and height >= RIDER_LOW and height <= BODY_TOP:
+		if absf(offset) <= FACE_OFFSET and height >= FACE_LOW and height <= FACE_HIGH:
+			return {"rider": base * FACE_DAMAGE, "car": base * 0.3, "clean": true, "face": true}
+		return {"rider": base, "car": base * 0.6, "clean": true, "face": false}
+	return {"rider": base * 0.25, "car": base * 1.2, "clean": false, "face": false}
 
 
 ## Returns Vector2(damage to A's car, damage to B's car). `normal` points A -> B.

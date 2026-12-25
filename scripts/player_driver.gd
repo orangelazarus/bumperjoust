@@ -2,7 +2,7 @@ class_name PlayerDriver
 extends RefCounted
 ## Keyboard, mouse and gamepad input. Two ways to aim, whichever was used last:
 ## LOOK: mouse or right stick turns the camera and the lance points where it looks.
-## KEYS: two keys swing the lance and the camera follows the car.
+## KEYS: keys swing and tilt the lance and the camera follows the car.
 
 enum Aim { LOOK, KEYS }
 
@@ -11,6 +11,9 @@ var solo := true
 var view: PlayerView         ## Used to turn mouse and stick into world directions.
 var aim_mode := Aim.KEYS
 var touch := Vector2.ZERO    ## On-screen thumb stick, set by PlayerView.
+var tapped := false          ## A tap on the screen: jump.
+var _jump_held := false
+var _rel_pitch := 0.0
 var _rel := 0.0              ## Lance angle relative to the car, for key aiming.
 
 
@@ -48,14 +51,35 @@ func think(car: Car, _cars: Array[Car], dt: float) -> void:
 		if aim_mode != Aim.KEYS:
 			aim_mode = Aim.KEYS
 			_rel = angle_difference(car.heading, car.lance_angle)
+			_rel_pitch = car.lance_pitch
 		_rel = wrapf(_rel + spin * car.lance_turn() * dt, -PI, PI)
+
+	var raise := (_key(KEY_R) if index == 0 else _key(KEY_SEMICOLON))
+	var lower := (_key(KEY_F) if index == 0 else _key(KEY_SLASH))
+	var tilt := float(raise) - float(lower)
+	if tilt != 0.0:
+		if aim_mode != Aim.KEYS:
+			aim_mode = Aim.KEYS
+			_rel = angle_difference(car.heading, car.lance_angle)
+			_rel_pitch = car.lance_pitch
+		_rel_pitch = clampf(_rel_pitch + tilt * car.lance_turn() * 0.5 * dt, Rules.PITCH_DOWN, Rules.PITCH_UP)
+
+	var pad := _pad()
+	var held := _key(KEY_SPACE) if index == 0 else _key(KEY_ENTER)
+	if pad >= 0:
+		held = held or Input.is_joy_button_pressed(pad, JOY_BUTTON_A) or Input.is_joy_button_pressed(pad, JOY_BUTTON_RIGHT_SHOULDER)
+	car.jump = tapped or (held and not _jump_held)
+	_jump_held = held
+	tapped = false
 
 	match aim_mode:
 		Aim.KEYS:
 			car.aim = car.heading + _rel
+			car.aim_pitch = _rel_pitch
 		Aim.LOOK:
 			if view:
 				car.aim = view.look_angle()
+				car.aim_pitch = view.look_pitch()
 
 
 ## Right stick, for turning the camera.
@@ -93,6 +117,7 @@ func _drive_by_camera(car: Car, keys: Vector2) -> void:
 
 func reset() -> void:
 	_rel = 0.0
+	_rel_pitch = 0.0
 
 
 func _key(code: Key) -> bool:

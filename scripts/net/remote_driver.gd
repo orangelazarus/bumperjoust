@@ -9,9 +9,12 @@ const STALE := 0.5
 var throttle := 0.0
 var steer := 0.0
 var aim := INF
+var pitch := 0.0
 var tick := 0.0              ## The client's clock, as best we can tell.
 var _age := 0.0
 var _last := -1
+var _jumps := -1             ## Jump presses acted on.
+var _press := false
 
 
 func think(car: Car, _cars: Array[Car], dt: float) -> void:
@@ -22,12 +25,15 @@ func think(car: Car, _cars: Array[Car], dt: float) -> void:
 	car.steer = steer if live else 0.0
 	if is_finite(aim):
 		car.aim = aim
+		car.aim_pitch = pitch
+	car.jump = _press
+	_press = false
 
 
 func receive(m: Array) -> void:
-	if m.size() != 5:
+	if m.size() != 7:
 		return
-	for i in range(1, 5):
+	for i in range(1, 7):
 		if not (m[i] is float or m[i] is int) or not is_finite(m[i]):
 			return
 	var t := int(m[1])
@@ -38,8 +44,23 @@ func receive(m: Array) -> void:
 	throttle = clampf(m[2], -1.0, 1.0)
 	steer = clampf(m[3], -1.0, 1.0)
 	aim = wrapf(m[4], -PI, PI)
+	pitch = clampf(m[5], Rules.PITCH_DOWN, Rules.PITCH_UP)
+	# The first packet only sets the count: old presses are old news.
+	var presses := int(m[6])
+	_press = _press or (_jumps >= 0 and presses > _jumps)
+	_jumps = maxi(_jumps, presses)
 	# Follow the client's clock smoothly rather than jumping with the jitter.
 	tick = float(t) if absf(t - tick) > 24.0 else lerpf(tick, t, 0.1)
+
+
+## How many jump presses the car has been told about so far.
+func presses_done() -> int:
+	return _jumps - int(_press)
+
+
+## Connected for a while without a single usable input: an old version, most likely.
+func silent() -> bool:
+	return _last < 0 and _age > 10.0
 
 
 func reset_clock() -> void:
