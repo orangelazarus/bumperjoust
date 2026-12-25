@@ -4,7 +4,7 @@ Bumper cars with lances. Made with Godot 4.8 (standard build, no C#). No externa
 
 **Play:** download the Windows or Linux build from Releases, unpack it and run it.
 
-**Play online:** Bumper Joust is a game on pooldooks.com, for 2 to 4 players. Someone starts it there; the others join in the browser, or choose "Join online game" in the downloaded game and type the share code. Keep the files that come with the download together: the game needs them to play online.
+**Play online:** Bumper Joust is a game on pooldooks.com, for up to 4 players, or alone against the computer. Someone starts it there; the others join in the browser, or choose "Join online game" in the downloaded game and type the share code. Keep the files that come with the download together: the game needs them to play online.
 
 **Develop:** run `tools/get_webrtc.sh` once (without it the game works, but can't join online games), then open `project.godot` in Godot and press F5.
 

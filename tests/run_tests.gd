@@ -25,6 +25,7 @@ func _initialize() -> void:
 		_test_net_jumps()
 		_test_net_abuse()
 		_test_net_rejoin()
+		_test_net_alone()
 	if parts.is_empty() or "maps" in parts:
 		_test_layouts()
 		_test_pillar()
@@ -589,3 +590,27 @@ func _test_net_rejoin() -> void:
 	check(p.client.game.cars[1].pos.distance_to(p.host.game.cars[1].pos) < 1.5, "and carries on from where it was")
 	old.free()
 	p.done()
+
+
+func _test_net_alone() -> void:
+	print("online, playing alone")
+	var net := NetSession.new()
+	var given := [{"id": "h", "name": "Host"}]
+	net.setup(NetLink.new(), "h", "h", given, 0, 1)
+	net.ready_to_play.connect(func(info: Dictionary) -> void:
+		var m := JoustMatch.new(ArenaMap.new(info.arena, info.clutter))
+		for i in info.names.size():
+			m.add_car(Car.new(info.names[i], Color.RED), AIDriver.new(1) if i == info.me else null)
+		net.attach(m))
+	net.begin()
+	check(net.game != null and net.game.cars.size() == 4 and given.size() == 1, "starts at once with three computer drivers")
+	check(net.game.cars.slice(1).all(func(c: Car) -> bool: return c.driver is AIDriver), "who drive themselves")
+	check(net.players.map(func(p: Dictionary) -> String: return p.id) == ["h", "cpu1", "cpu2", "cpu3"], "under the ids the site expects")
+	net.set_roster(["h"])
+	for i in 120 * 110 * 15:
+		net.tick(1.0 / 120)
+		if net.game.phase == JoustMatch.Phase.MATCH_END:
+			break
+	check(net.game.scores.count(JoustMatch.WINS_NEEDED) == 1, "and somebody wins it %s" % [net.game.scores])
+	net.game.free()
+	net.free()

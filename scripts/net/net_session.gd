@@ -14,6 +14,7 @@ const SNAPSHOT_EVERY := 4    ## 30 a second.
 const INPUT_EVERY := 2
 const MAX_REPLAY := 48       ## Ticks; beyond 400 ms prediction is just guessing.
 const RULES := 2               ## Raise when old and new versions could not play together.
+const CPU_NAMES: Array[String] = ["Lady Crash", "Baron Bump", "Dame Dodgem"]
 const FILL_AFTER := 40.0     ## Seconds before absent players are played by the CPU.
 
 var link: NetLink
@@ -50,7 +51,12 @@ func setup(p_link: NetLink, p_my_id: String, host_id: String, p_players: Array, 
 
 
 func begin() -> void:
-	if is_host and players.size() < 2:
+	if is_host and players.size() == 1:
+		# Playing alone: computer drivers take the other cars. pooldooks.com
+		# knows them by these ids when the score comes in.
+		players = players.duplicate()
+		for i in range(1, CPU_NAMES.size() + 1):
+			players.append({"id": "cpu%d" % i, "name": CPU_NAMES[i - 1]})
 		_start_hosting()
 	else:
 		_report_waiting()
