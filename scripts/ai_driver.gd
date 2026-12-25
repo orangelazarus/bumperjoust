@@ -144,7 +144,7 @@ func _dodge(car: Car, cars: Array[Car], dt: float) -> void:
 			var can_jump := car.jumps > 0 and car.grounded and not car.wrecked() and absf(c.y - car.y) < 0.8 and c.lance_pitch < 0.15
 			if can_jump and randf() < level.jump:
 				car.jump = true
-			elif randf() < level.block:
+			elif c.vel.dot(to_me.normalized()) >= closing * Rules.GUARD_FAIR and randf() < level.block:
 				_block_in = maxf(0.0, arrives - randf_range(0.04, 0.2))
 			return
 

@@ -240,10 +240,10 @@ func hurt_rider(amount: float) -> void:
 
 
 ## What my guard does to a strike travelling along `dir`; see Rules.block().
-func guard_against(dir: Vector3) -> Dictionary:
+func guard_against(dir: Vector3, brought: float) -> Dictionary:
 	if guard <= 0.0 or not alive():
 		return {"share": 0.0, "perfect": false}
-	return Rules.block(lance_dir3().angle_to(-dir), Rules.GUARD_TIME - guard, wrecked())
+	return Rules.block(lance_dir3().angle_to(-dir), Rules.GUARD_TIME - guard, wrecked(), brought)
 
 
 ## The guard stopped something: it is ready again sooner.

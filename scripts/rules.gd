@@ -59,6 +59,8 @@ const PERFECT_ANGLE := 0.22  ## pointing this close to it (radians): all of it g
 const GUARD_ANGLE := 0.9     ## Pointing further off than this stops nothing.
 const GUARD_BEST := 0.85     ## Share stopped by an ordinary block that is on target...
 const GUARD_EDGE := 0.15     ## ...and by one that only just reaches.
+const GUARD_FAIR := 0.4      ## Works in full if the attacker brings this share of the closing
+                             ## speed. Less, and it weakens: you are running into the lance.
 const WRECK_GUARD := 0.5     ## A wreck is a turret already: half as much, never perfect.
 const LATE_GUARD := 0.08     ## Online: a remote player's block may arrive this late.
 
@@ -96,13 +98,15 @@ static func strike_damage(closing: float, offset: float, height := LANCE_HEIGHT)
 
 
 ## How much of a strike a guard stops: {share, perfect}. `error` is the angle
-## between the guard and where the strike comes from, `age` how long ago it went up.
-static func block(error: float, age: float, wreck: bool) -> Dictionary:
-	if error > GUARD_ANGLE:
+## between the guard and where the strike comes from, `age` how long ago it went
+## up, `brought` the share of the closing speed that is the attacker's own.
+static func block(error: float, age: float, wreck: bool, brought: float) -> Dictionary:
+	if error > GUARD_ANGLE or brought <= 0.0:
 		return {"share": 0.0, "perfect": false}
-	if error <= PERFECT_ANGLE and age <= PERFECT_TIME and not wreck:
+	if error <= PERFECT_ANGLE and age <= PERFECT_TIME and not wreck and brought >= GUARD_FAIR:
 		return {"share": 1.0, "perfect": true}
 	var share := remap(maxf(error, PERFECT_ANGLE), PERFECT_ANGLE, GUARD_ANGLE, GUARD_BEST, GUARD_EDGE)
+	share *= minf(1.0, brought / GUARD_FAIR)
 	return {"share": share * (WRECK_GUARD if wreck else 1.0), "perfect": false}
 
 

@@ -293,7 +293,8 @@ func _lances() -> void:
 				if closing > Rules.STRIKE_MIN_SPEED:
 					var touch := _contact(a, b)
 					if not touch.is_empty():
-						strikes.append({"a": a, "b": b, "dir": dir, "closing": closing, "offset": touch.offset, "height": touch.height, "wreck": a.wrecked()})
+						strikes.append({"a": a, "b": b, "dir": dir, "closing": closing, "offset": touch.offset, "height": touch.height, "wreck": a.wrecked(),
+							"brought": clampf(a.vel3().dot(dir) / closing, 0.0, 1.0)})
 						break
 			var rel := b.pos - a.pos
 			var along := rel.dot(flat)
@@ -311,7 +312,7 @@ func _lances() -> void:
 			s.left = Rules.LATE_GUARD
 			_late.append(s)
 		else:
-			_apply_strike(s.a, s.b, s.dir, s.closing, s.offset, s.height, s.wreck)
+			_apply_strike(s.a, s.b, s.dir, s.closing, s.offset, s.height, s.wreck, s.brought)
 
 
 func _settle_late(dt: float) -> void:
@@ -320,10 +321,10 @@ func _settle_late(dt: float) -> void:
 		if s.left <= 0.0 or s.b.guard > 0.0:
 			_late.erase(s)
 			if phase == Phase.FIGHT and s.b.alive():
-				_apply_strike(s.a, s.b, s.dir, s.closing, s.offset, s.height, s.wreck)
+				_apply_strike(s.a, s.b, s.dir, s.closing, s.offset, s.height, s.wreck, s.brought)
 
 
-func _apply_strike(a: Car, b: Car, dir3: Vector3, closing: float, offset: float, height: float, from_wreck: bool) -> void:
+func _apply_strike(a: Car, b: Car, dir3: Vector3, closing: float, offset: float, height: float, from_wreck: bool, brought: float) -> void:
 	var dir := Vector2(dir3.x, dir3.z)
 	var fall := b.vy - a.vy
 	var dmg := Rules.strike_damage(closing, offset, height)
@@ -331,10 +332,14 @@ func _apply_strike(a: Car, b: Car, dir3: Vector3, closing: float, offset: float,
 	if from_wreck:
 		dmg.rider *= Rules.WRECK_LANCE_DAMAGE
 		dmg.car *= Rules.WRECK_LANCE_DAMAGE
-	var held := b.guard_against(dir3)
+	var held := b.guard_against(dir3, brought)
+	var ran_into := brought < Rules.GUARD_FAIR and b.guard > 0.0
 	if held.share > 0.0:
 		_fx("guarded", [cars.find(b), held.perfect])
 	if held.perfect:
+		# Only what the attacker brought goes back, not the blocker's own speed.
+		dmg.rider *= brought
+		dmg.car *= brought
 		_throw_back(a, b, dir, closing, dmg)
 		return
 	dmg.rider *= 1.0 - held.share
@@ -365,7 +370,9 @@ func _apply_strike(a: Car, b: Car, dir3: Vector3, closing: float, offset: float,
 		_play("crunch", at, power)
 	_sparks(Vector3(at.x, b.y + clampf(height, 0.3, Rules.BODY_TOP), at.y), int(12 + 40 * power))
 	var label := "%d" % roundi(dmg.rider if clean else dmg.car)
-	if held.share > 0.0:
+	if ran_into:
+		label = "RAN INTO IT! " + label
+	elif held.share > 0.0:
 		label = "BLOCKED %d%%  %s" % [roundi(held.share * 100.0), label]
 	elif clean and fall > 6.0 and dir3.y < -0.25:
 		label = "FROM ABOVE! " + label

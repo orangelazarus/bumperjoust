@@ -546,9 +546,9 @@ func _test_net_jumps() -> void:
 
 ## Lance-first charge at someone who raises their guard `early` seconds before
 ## the hit, facing `off` radians away from it. Returns [attacker lost, defender lost].
-func parry(early: float, off: float, wreck := false, speed := 14.0) -> Array:
+func parry(early: float, off: float, wreck := false, speed := 14.0, mine := 0.0) -> Array:
 	var m := duel()
-	place(m, 16, speed, 0)
+	place(m, 16 if mine == 0.0 else 8, speed, mine)
 	var b := m.cars[1]
 	b.lance_angle = PI + off
 	b.aim = PI + off
@@ -556,9 +556,11 @@ func parry(early: float, off: float, wreck := false, speed := 14.0) -> Array:
 		b.car_hp = 0
 	b.lance_cooldown = 9.0  # Only the block is being tested.
 	var done := false
-	while m.cars[0].lance_cooldown == 0.0 and m.cars[0].pos.x < b.pos.x - 1.0:
+	for i in 600:
+		if m.cars[0].lance_cooldown > 0.0 or m.cars[0].pos.x >= b.pos.x - 1.0:
+			break
 		var gap := b.pos.x - m.cars[0].pos.x - Rules.LANCE_LENGTH - Rules.CAR_RADIUS
-		if not done and gap / m.cars[0].vel.x < early:
+		if not done and gap / (m.cars[0].vel.x - b.vel.x) < early:
 			b.block = true
 			done = true
 		m.step(1.0 / 120)
@@ -582,6 +584,17 @@ func _test_block() -> void:
 	check(taken[0] < taken[1] and taken[1] < taken[2] and taken[2] < taken[3] and taken[2] > open[1] * 0.75 and is_equal_approx(taken[3], open[1]), "worse the further off it points %s" % [taken])
 	var wreck := parry(0.08, 0.0, true)
 	check(wreck[0] == 0 and wreck[1] > open[1] * 0.5 and wreck[1] < open[1] * 0.65, "a wreck blocks by less than half and sends nothing back")
+
+	# Whose speed is it? Here the blocker drives at the lance too.
+	var into := parry(0.08, 0.0, false, 0.0, 14.0)
+	var into_open := parry(-1.0, 0.0, false, 0.0, 14.0)
+	check(into[0] == 0 and into[1] > 10 and is_equal_approx(into[1], into_open[1]), "driving into a lance that stands still: a block does nothing %s" % [into])
+	var mostly := parry(0.08, 0.0, false, 3.0, 12.0)
+	var mostly_open := parry(-1.0, 0.0, false, 3.0, 12.0)
+	check(mostly[0] == 0 and mostly[1] > mostly_open[1] * 0.4 and mostly[1] < mostly_open[1], "mostly my own speed: a weak block, nothing back %s of %.0f" % [mostly, mostly_open[1]])
+	var both := parry(0.08, 0.0, false, 9.0, 9.0)
+	var both_open := parry(-1.0, 0.0, false, 9.0, 9.0)
+	check(both[1] == 0 and absf(both[0] / both_open[1] - 0.5) < 0.1, "charging each other: perfect, and their half goes back %s of %.0f" % [both, both_open[1]])
 
 	var m := duel()
 	place(m, 30, 0, 0)
