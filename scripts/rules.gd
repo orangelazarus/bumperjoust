@@ -32,6 +32,8 @@ const CAR_RADIUS := 1.2
 const CAR_BOUNCE := 0.65
 const WALL_BOUNCE := 0.5
 const TYRE_BOUNCE := 0.05    ## Tyre stacks soak up speed.
+const BUMPER_LIFT := 14.5    ## Landing on top of one: peak about 5.8 m, against 2.1 m for a jump.
+const BUMPER_SLIDE := 4.0    ## And at least this fast sideways, so nobody hops on the spot forever.
 const BUMPER_KICK := 13.0    ## Pinball bumpers throw you off at least this fast.
 
 # --- Lance ---
