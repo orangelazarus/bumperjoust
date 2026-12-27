@@ -29,6 +29,7 @@ var _join_status: Label
 var _net: NetSession
 var _link: WebRTCLink
 var _was_captured := false
+var _blind := false          ## See _cpu_driver().
 
 
 func _ready() -> void:
@@ -253,8 +254,13 @@ func start(mode: String) -> void:
 			var who := "You" if humans == 1 else "Player %d" % (i + 1)
 			game.add_car(Car.new(who.to_upper(), COLORS[i], true), PlayerDriver.new(i, humans == 1))
 		else:
-			game.add_car(Car.new(CPU_NAMES[i], COLORS[i]), AIDriver.new(Settings.skill))
+			game.add_car(Car.new(CPU_NAMES[i], COLORS[i]), _cpu_driver())
 	game.endless = humans == 0
+	if humans > 0 and "--record" in OS.get_cmdline_user_args():
+		var who: Array[String] = []
+		for c in game.cars:
+			who.append("human" if c.driver is PlayerDriver else "rival" if c.driver is RivalDriver else "old")
+		game.add_child(Recorder.new(game, who))
 	if humans > 0:
 		game.sfx = sfx
 	game.start_round()
@@ -263,6 +269,17 @@ func start(mode: String) -> void:
 	_menu.visible = humans == 0
 	_pause.visible = false
 	get_tree().paused = false
+
+
+## For comparing computer drivers: `-- --ai=rival`, or `-- --ai=blind` to have
+## one picked at random each match, without saying which.
+func _cpu_driver() -> AIDriver:
+	var args := OS.get_cmdline_user_args()
+	if game.cars.size() == 1:
+		_blind = randf() < 0.5
+	if "--ai=rival" in args or ("--ai=blind" in args and _blind):
+		return RivalDriver.new(Settings.skill, RivalDriver.STYLES.allround)
+	return AIDriver.new(Settings.skill)
 
 
 func _build_match(which: int, clutter: int, goal: int) -> void:

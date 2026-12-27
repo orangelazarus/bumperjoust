@@ -1,6 +1,6 @@
 extends SceneTree
 ## godot --headless --path . -s tests/run_tests.gd
-## Add `-- rules`, `-- ai2`, `-- ai4`, `-- net`, `-- maps`, `-- hill`, `-- map0` to `map3`, `-- hill0` to `hill3` or `-- wreck0` to `wreck2` to run one part; they are independent.
+## Add `-- rules`, `-- ai2`, `-- ai4`, `-- net`, `-- maps`, `-- hill`, `-- rival`, `-- map0` to `map3`, `-- hill0` to `hill3` or `-- wreck0` to `wreck2` to run one part; they are independent.
 
 var _fails := 0
 
@@ -19,6 +19,9 @@ func _initialize() -> void:
 		_test_pickups()
 		_test_block()
 		_test_bouncer()
+	if parts.is_empty() or "rival" in parts:
+		_test_rival()
+		_test_recorder()
 	if parts.is_empty() or "ai2" in parts:
 		_test_ai_rounds(2)
 	if parts.is_empty() or "net" in parts:
@@ -478,6 +481,71 @@ func _test_ai_rounds(n: int) -> void:
 	check(lengths[39] < 115, "every round finishes")
 	check(wrecks >= 8, "wrecked cars are a regular event")
 	check(decided_by_judges <= 20, "most rounds end with an unseating")
+	m.free()
+
+
+func _test_rival() -> void:
+	print("rival driver")
+	var m := JoustMatch.new(ArenaMap.flat())
+	var me := RivalDriver.new(1)
+	m.add_car(Car.new("A", Color.RED), me)
+	m.add_car(Car.new("B", Color.BLUE), Dummy.new())
+	var a := m.cars[0]
+	var b := m.cars[1]
+	a.reset(Vector2(-10, 0), 0.0)
+	b.reset(Vector2(10, 0), 0.0)
+	var dt := 1.0 / 120
+	for i in 60:
+		me.think(a, m.cars, dt)
+	b.pos = Vector2(10, 9)
+	var late := 0
+	while me._views[0].pos.y < 5.0 and late < 120:
+		me.think(a, m.cars, dt)
+		late += 1
+	check(absf(late * dt - me.limits.react) < 0.04, "sees a change after its reaction time (%.2f s)" % (late * dt))
+	m.free()
+
+	for goal in 2:
+		m = JoustMatch.new(ArenaMap.new(0, 1, goal))
+		m.rng.seed = 3
+		m.endless = true
+		for i in 3:
+			m.add_car(Car.new("CPU%d" % i, Color.RED), RivalDriver.new(i))
+		var inside := true
+		var finished := 0
+		for r in 4:
+			m.start_round()
+			var t := 0.0
+			while m.phase != JoustMatch.Phase.ROUND_END and t < 160.0:
+				m.step(dt)
+				t += dt
+				for c in m.cars:
+					inside = inside and c.pos.is_finite() and is_finite(c.lance_angle) and m.map.clamp_inside(c.pos, 1.0).distance_to(c.pos) < 0.2
+			finished += int(m.phase == JoustMatch.Phase.ROUND_END)
+		check(inside and finished == 4, "rounds finish, goal %d" % goal)
+		m.free()
+
+
+func _test_recorder() -> void:
+	print("recorder")
+	var m := JoustMatch.new(ArenaMap.flat())
+	m.endless = true
+	m.add_car(Car.new("A", Color.RED), AIDriver.new(1))
+	m.add_car(Car.new("B", Color.BLUE), RivalDriver.new(1))
+	var rec := Recorder.new(m, ["old", "rival"])
+	m.start_round()
+	var steps := 0
+	while steps < 1200:
+		m.step(1.0 / 120)
+		rec.sample()
+		steps += int(m.phase == JoustMatch.Phase.FIGHT)
+		if m.phase == JoustMatch.Phase.ROUND_END:
+			break
+	var rows := rec.frames.size() / (Car.PACKED * 2)
+	check(rec.frames.size() % (Car.PACKED * 2) == 0 and rows > 30 and rows <= steps / Recorder.EVERY + 1, "keeps 30 frames a second (%d)" % rows)
+	var last := rec.frames.slice(rec.frames.size() - Car.PACKED * 2)
+	check(Vector2(last[0], last[1]).distance_to(m.cars[0].pos) < 2.0, "of where the cars are")
+	rec.free()
 	m.free()
 
 
