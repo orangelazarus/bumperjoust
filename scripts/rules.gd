@@ -27,6 +27,13 @@ const STEP := 0.6            ## Ledges lower than this are driven up, not hit.
 const STACK := 1.6           ## A car this far above another is clear of it.
 const STOMP_BOUNCE := 5.0
 
+# --- King of the hill ---
+const HILL_HOLD := 20.0      ## Seconds alone on the hill that win the round...
+const HILL_HOLD_MELEE := 10.0 ## ...and with 3+ cars about, who are rarely alone.
+const HILL_BACK := 3.0       ## An unseated rider returns after this long...
+const HILL_TOW := 7.0        ## ...and a broken car is replaced after this.
+const HILL_BELOW := 0.5      ## Wheels this far under the top still count as on it.
+
 # --- Bodies ---
 const CAR_RADIUS := 1.2
 const CAR_BOUNCE := 0.65

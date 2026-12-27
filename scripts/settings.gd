@@ -11,6 +11,7 @@ static var stick_look := 1.0
 static var skill := 1
 static var arena := 0
 static var clutter := 1
+static var goal := 0        ## Index into ArenaMap.GOALS.
 
 
 static func load_file() -> void:
@@ -21,6 +22,7 @@ static func load_file() -> void:
 		skill = clampi(int(f.get_value("game", "skill", 1)), 0, AIDriver.LEVELS.size() - 1)
 		arena = clampi(int(f.get_value("game", "arena", 0)), 0, ArenaMap.ARENAS.size() - 1)
 		clutter = clampi(int(f.get_value("game", "clutter", 1)), 0, ArenaMap.CLUTTER.size() - 1)
+		goal = clampi(int(f.get_value("game", "goal", 0)), 0, ArenaMap.GOALS.size() - 1)
 
 
 static func save_file() -> void:
@@ -30,4 +32,5 @@ static func save_file() -> void:
 	f.set_value("game", "skill", skill)
 	f.set_value("game", "arena", arena)
 	f.set_value("game", "clutter", clutter)
+	f.set_value("game", "goal", goal)
 	f.save(PATH)

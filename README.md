@@ -22,9 +22,18 @@ Bumper cars with lances. Made with Godot 4.8 (standard build, no C#). No externa
 - Rams damage cars, mainly the one being hit. Ramming a wreck partly hurts its rider.
 - First to 3 rounds. If everyone is wrecked, or time runs out, the healthiest rider wins.
 
+## King of the hill
+
+Set "Goal" in the main menu. The raised middle of the arena is the hill (Grand gets one just for this), and it glows in its king's colour.
+
+- Be the only working car on it and your time runs. With two or more up there, nobody's does. 20 seconds in all take the round, or 10 with three or more cars; first to 3 rounds.
+- Being unseated costs you 3 seconds, a broken car 7. Then you are back with a new car, far from the others. You keep the time you have held.
+- A broken car on the hill neither holds it nor contests it.
+- If the clock runs out, the longest reign wins the round.
+
 ## Arenas
 
-Classic (a hill in the middle), Grand (two decks), Colossal (two storeys) and Tiltyard (long and narrow, with a raised track along the centre). Ramps lead up, and every edge is a way down. The top deck always has a jump point on it. Obstacles can be off, a few or lots, and are placed at random each round:
+Classic (a hill in the middle), Grand (two decks), Colossal (two storeys) and Tiltyard (long and narrow, with a raised track along the centre). Ramps lead up, and every edge is a way down. The top deck always has a jump point on it, unless it is the hill. Obstacles can be off, a few or lots, and are placed at random each round:
 
 - **Pillars** block lances.
 - **Tyre stacks** soak up your speed. Lances pass over them.

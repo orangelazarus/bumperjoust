@@ -58,6 +58,7 @@ func start_round() -> void:
 	for i in n:
 		var p := map.spawn(i, n)
 		cars[i].reset(p, (-p).angle())
+		cars[i].held = 0.0
 		if cars[i].driver is PlayerDriver:
 			(cars[i].driver as PlayerDriver).reset()
 	phase = Phase.COUNTDOWN
@@ -89,7 +90,7 @@ func step(dt: float) -> void:
 				_play("tick")
 			if timer <= 0.0:
 				phase = Phase.FIGHT
-				_say("JOUST!", 1.0)
+				_say("TAKE THE HILL!" if map.has_hill() else "JOUST!", 1.0)
 				_play("horn")
 		Phase.FIGHT:
 			clock = maxf(0.0, clock - dt)
@@ -117,7 +118,10 @@ func step(dt: float) -> void:
 	for car in cars:
 		car.sync_visuals(dt)
 	if phase == Phase.FIGHT:
-		_check_round(dt)
+		if map.has_hill():
+			_check_hill(dt)
+		else:
+			_check_round(dt)
 
 
 ## Movement and collisions only, no damage: how a client predicts the match.
@@ -182,6 +186,7 @@ func follow_round(number: int, obstacles: Array[ArenaMap.Obstacle], pickups: Arr
 	for i in cars.size():
 		var p := map.spawn(i, cars.size())
 		cars[i].reset(p, (-p).angle())
+		cars[i].held = 0.0
 		if cars[i].driver is PlayerDriver:
 			(cars[i].driver as PlayerDriver).reset()
 	phase = Phase.COUNTDOWN
@@ -537,6 +542,62 @@ func _check_round(dt: float) -> void:
 		_end_round(null if tie else standing[0], "TIME! " if clock <= 0.0 else "ALL WRECKED! ")
 
 
+# --- King of the hill ---------------------------------------------------------
+
+## Working cars on the hill. One is its king; more, and nobody is. A broken car
+## is only in the way.
+func on_hill() -> Array[Car]:
+	return cars.filter(func(c: Car) -> bool: return c.alive() and not c.wrecked() and map.on_hill(c.pos, c.y))
+
+
+## Seconds on the hill that win the round.
+func hold_time() -> float:
+	return Rules.HILL_HOLD_MELEE if cars.size() > 2 else Rules.HILL_HOLD
+
+
+func _check_hill(dt: float) -> void:
+	for car in cars:
+		if car.alive() and not car.wrecked():
+			continue
+		if car.back <= 0.0:
+			car.back = Rules.HILL_TOW if car.alive() else Rules.HILL_BACK
+		elif not car.alive():
+			car.back = minf(car.back, Rules.HILL_BACK)  # Unseated from a wreck.
+		car.back -= dt
+		if car.back <= 0.0:
+			_bring_back(car)
+	var up := on_hill()
+	if up.size() == 1:
+		up[0].held += dt
+		if up[0].held >= hold_time():
+			_end_round(up[0], "")
+			return
+	if clock <= 0.0:
+		var order := cars.duplicate()
+		order.sort_custom(func(x: Car, y: Car) -> bool: return x.held > y.held)
+		_end_round(null if order[0].held - order[1].held < 0.05 else order[0], "TIME! ")
+
+
+## A fresh car at whichever start is furthest from everybody else.
+func _bring_back(car: Car) -> void:
+	var best := Vector2.ZERO
+	var most := -1.0
+	for i in 4:
+		var p := map.spawn(i, 4)
+		var room := INF
+		for c in cars:
+			if c != car:
+				room = minf(room, c.pos.distance_to(p))
+		if room > most:
+			most = room
+			best = p
+	# Nothing that was under way still applies to them.
+	_late = _late.filter(func(s: Dictionary) -> bool: return s.a != car and s.b != car)
+	car.reset(best, (-best).angle())
+	_fx("back", [cars.find(car), car.heading])
+	_play("pickup", best, 0.8)
+
+
 func _end_round(winner: Car, prefix: String) -> void:
 	phase = Phase.ROUND_END
 	timer = 3.5
@@ -584,6 +645,11 @@ func show_effect(kind: String, args: Array) -> void:
 			cars[args[0]].guarded(args[1])
 		"unseat":
 			cars[args[0]].unseat(args[1], args[2])
+		"back":
+			var car := cars[args[0]]
+			car.remount()
+			if car.driver is PlayerDriver:
+				(car.driver as PlayerDriver).fresh_start(args[1])
 		"won":
 			match_finished.emit(cars[args[0]])
 

@@ -211,7 +211,7 @@ func _join_online(m: Dictionary) -> void:
 		else:
 			_status.text = text)
 	_net.ready_to_play.connect(_start_online)
-	_net.setup(_link, m.me, m.host, m.players, clampi(int(m.get("arena", 0)), 0, ArenaMap.ARENAS.size() - 1), clampi(int(m.get("clutter", 0)), 0, ArenaMap.CLUTTER.size() - 1))
+	_net.setup(_link, m.me, m.host, m.players, clampi(int(m.get("arena", 0)), 0, ArenaMap.ARENAS.size() - 1), clampi(int(m.get("clutter", 0)), 0, ArenaMap.CLUTTER.size() - 1), clampi(int(m.get("goal", 0)), 0, ArenaMap.GOALS.size() - 1))
 	add_child(_net)
 	_net.begin()
 	_link.call_host()
@@ -220,7 +220,7 @@ func _join_online(m: Dictionary) -> void:
 func _start_online(info: Dictionary) -> void:
 	_clear()
 	_mode = "online"
-	_build_match(info.arena, info.clutter)
+	_build_match(info.arena, info.clutter, info.goal)
 	for i in info.names.size():
 		var mine: bool = i == info.me
 		game.add_car(Car.new(info.names[i], COLORS[i % COLORS.size()], mine), PlayerDriver.new(0, true) if mine else null)
@@ -236,7 +236,7 @@ func _start_online(info: Dictionary) -> void:
 func start(mode: String) -> void:
 	_clear()
 	_mode = mode
-	_build_match(Settings.arena, Settings.clutter)
+	_build_match(Settings.arena, Settings.clutter, Settings.goal)
 	var humans := 0
 	var total := 4
 	match mode:
@@ -265,11 +265,12 @@ func start(mode: String) -> void:
 	get_tree().paused = false
 
 
-func _build_match(which: int, clutter: int) -> void:
-	var map := ArenaMap.new(which, clutter)
+func _build_match(which: int, clutter: int, goal: int) -> void:
+	var map := ArenaMap.new(which, clutter, goal)
 	arena = Arena.new(map)
 	add_child(arena)
 	game = JoustMatch.new(map)
+	arena.game = game
 	game.process_mode = Node.PROCESS_MODE_PAUSABLE
 	game.obstacles_changed.connect(arena.show_obstacles)
 	game.shake.connect(func(_at: Vector2, amount: float) -> void: arena.cheer(amount * 0.6))
@@ -397,6 +398,7 @@ func _build_menu() -> Control:
 	var row := HBoxContainer.new()
 	row.alignment = BoxContainer.ALIGNMENT_CENTER
 	row.add_theme_constant_override("separation", 10)
+	row.add_child(_choice("goal", "Goal", ArenaMap.GOALS))
 	row.add_child(_choice("skill", "CPU", LEVEL_NAMES))
 	var arenas: Array[String] = []
 	for a: Dictionary in ArenaMap.ARENAS:
@@ -469,11 +471,12 @@ func _build_pause() -> Control:
 ## Button that steps through the values of one Settings field.
 func _choice(field: String, title: String, names: Array[String]) -> Button:
 	var b := _button(field, "", Callable())
-	b.custom_minimum_size.x = 226
+	b.custom_minimum_size.x = 270 if field == "goal" else 226
 	var current := func() -> int:
 		match field:
 			"skill": return Settings.skill
 			"arena": return Settings.arena
+			"goal": return Settings.goal
 		return Settings.clutter
 	var label := func() -> void: b.text = "%s:  %s" % [title, names[current.call()]]
 	label.call()
@@ -482,6 +485,7 @@ func _choice(field: String, title: String, names: Array[String]) -> Button:
 		match field:
 			"skill": Settings.skill = next
 			"arena": Settings.arena = next
+			"goal": Settings.goal = next
 			"clutter": Settings.clutter = next
 		Settings.save_file()
 		label.call()

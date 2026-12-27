@@ -1,6 +1,6 @@
 extends SceneTree
 ## godot --headless --path . -s tests/run_tests.gd
-## Add `-- rules`, `-- ai2`, `-- ai4`, `-- net`, `-- maps`, `-- map0` to `map3` or `-- wreck0` to `wreck2` to run one part; they are independent.
+## Add `-- rules`, `-- ai2`, `-- ai4`, `-- net`, `-- maps`, `-- hill`, `-- map0` to `map3`, `-- hill0` to `hill3` or `-- wreck0` to `wreck2` to run one part; they are independent.
 
 var _fails := 0
 
@@ -36,6 +36,13 @@ func _initialize() -> void:
 	for arena in ArenaMap.ARENAS.size():
 		if parts.is_empty() or "map%d" % arena in parts:
 			_test_map(arena)
+	if parts.is_empty() or "hill" in parts:
+		_test_hill()
+		_test_hill_layouts()
+		_test_net_hill()
+	for arena in ArenaMap.ARENAS.size():
+		if parts.is_empty() or "hill%d" % arena in parts:
+			_test_hill_play(arena)
 	for level in 3:
 		if parts.is_empty() or "wreck%d" % level in parts:
 			_test_wreck_odds(level)
@@ -557,6 +564,146 @@ func _test_map(arena: int) -> void:
 		m.free()
 
 
+func _test_hill() -> void:
+	print("king of the hill")
+	var m := JoustMatch.new(ArenaMap.new(0, 0, 1))
+	m.haywire = false
+	for i in 3:
+		m.add_car(Car.new("ABC"[i], Color.RED), Dummy.new())
+	m.start_round()
+	m.map.pickups.clear()
+	m.phase = JoustMatch.Phase.FIGHT
+	var a := m.cars[0]
+	var b := m.cars[1]
+	var c := m.cars[2]
+	run(m, 1.0)
+	check(a.held + b.held + c.held == 0.0, "nobody on the hill, nobody scores")
+	a.reset(Vector2(-3, 0), 0.0)
+	run(m, 2.0)
+	check(absf(a.held - 2.0) < 0.05 and b.held == 0.0, "alone on it, the king's time runs")
+	b.reset(Vector2(3, 3), 0.0)
+	run(m, 2.0)
+	check(absf(a.held - 2.0) < 0.05 and b.held == 0.0, "two on it: nobody's does")
+	b.car_hp = 0.0
+	run(m, 1.0)
+	check(absf(a.held - 3.0) < 0.05 and b.held == 0.0, "a broken car does not count")
+	run(m, Rules.HILL_TOW - 0.9)
+	check(b.car_hp == 100.0 and b.pos.length() > 15.0, "and is replaced, away from the hill")
+	a.hurt_rider(200)
+	run(m, 1.0)
+	check(m.phase == JoustMatch.Phase.FIGHT and not a.alive(), "unseating somebody does not end the round")
+	var had := a.held
+	run(m, Rules.HILL_BACK)
+	check(a.alive() and a.back == 0.0 and a.held == had and not m.map.on_hill(a.pos, a.y), "they come back, and keep their time")
+	# Broken first, then unseated: no longer wait than for being unseated.
+	c.car_hp = 0.0
+	run(m, 1.0)
+	c.hurt_rider(200)
+	run(m, Rules.HILL_BACK + 0.1)
+	check(c.alive() and not c.wrecked(), "unseated from a broken car, the shorter wait counts")
+	# Everybody out at once.
+	for car in m.cars:
+		car.hurt_rider(200)
+	run(m, Rules.HILL_BACK + 0.1)
+	check(m.phase == JoustMatch.Phase.FIGHT and m.cars.all(func(x: Car) -> bool: return x.alive()), "all out at once: all back")
+	var apart := INF
+	for x in m.cars:
+		for y in m.cars:
+			if x != y:
+				apart = minf(apart, x.pos.distance_to(y.pos))
+	check(apart > Rules.CAR_RADIUS * 4.0, "and not on top of each other (%.0f m)" % apart)
+	# Beside the hill, at floor level against the deck, is not on it.
+	check(not m.map.on_hill(Vector2(0, 0), 0.0) and m.map.on_hill(Vector2.ZERO, m.map.hill_y + 2.0), "under it is not on it, over it is")
+	a.reset(Vector2.ZERO, 0.0)
+	a.held = m.hold_time() - 0.5
+	run(m, 1.0)
+	check(m.phase == JoustMatch.Phase.ROUND_END and m.scores == [1, 0, 0], "enough time takes the round")
+	run(m, 4.0)
+	check(m.round_no == 2 and a.held == 0.0, "and the next starts from nothing")
+	for late: bool in [false, true]:
+		m.phase = JoustMatch.Phase.FIGHT
+		for car in m.cars:
+			car.held = 0.0
+		b.held = 4.0 if late else 0.0
+		m.clock = 0.01
+		run(m, 0.1)
+		check(m.phase == JoustMatch.Phase.ROUND_END and m.scores == [1, int(late), 0], "out of time: %s" % ("the longest reign wins" if late else "no reign, no winner"))
+	m.free()
+	m = duel()
+	m.cars[1].hurt_rider(200)
+	run(m, 0.1)
+	check(m.phase == JoustMatch.Phase.ROUND_END and not m.map.has_hill(), "without a hill, the last one seated still wins")
+	m.free()
+
+
+func _test_hill_layouts() -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 6
+	var clear := true
+	for arena in ArenaMap.ARENAS.size():
+		var map := ArenaMap.new(arena, 2, 1)
+		clear = clear and map.on_hill(Vector2.ZERO, map.ground(Vector2.ZERO))
+		for i in 4:
+			clear = clear and not map.hill.grow(4.0).has_point(map.spawn(i, 4))
+		for r in 50:
+			map.scatter(rng)
+			for o in map.obstacles:
+				clear = clear and not map.hill.grow(o.radius + 1.0).has_point(o.pos)
+			for k in map.pickups:
+				clear = clear and not map.hill.has_point(k.pos)
+	check(clear, "no obstacles, pickups or starts on any hill")
+
+
+## CPUs playing for it: it must be fought over, and rounds must be decided.
+func _test_hill_play(arena: int) -> void:
+	for n: int in [2, 4]:
+		var m := JoustMatch.new(ArenaMap.new(arena, 1, 1))
+		m.rng.seed = 11
+		m.endless = true
+		for i in n:
+			m.add_car(Car.new("CPU%d" % i, Color.RED), AIDriver.new(1))
+		var rounds := 12
+		var time := 0.0
+		var used := [0, 0, 0]  # Ticks with nobody, a king, several.
+		var by_hold := 0
+		var draws := 0
+		var outs := 0
+		var broken := 0
+		var kings := {}
+		for r in rounds:
+			m.start_round()
+			var before := 0
+			for s in m.scores:
+				before += s
+			var was := {}
+			while m.phase != JoustMatch.Phase.ROUND_END:
+				m.step(1.0 / 120)
+				if m.phase == JoustMatch.Phase.COUNTDOWN:
+					continue
+				time += 1.0 / 120 / rounds
+				used[mini(m.on_hill().size(), 2)] += 1
+				for c in m.cars:
+					outs += int(was.get(c, true) and not c.alive())
+					was[c] = c.alive()
+					broken += int(c.wrecked() and not was.get([c], false))
+					was[[c]] = c.wrecked()
+			for c in m.cars:
+				by_hold += int(c.held >= m.hold_time())
+				if c.held > 1.0:
+					kings[[r, c]] = true
+			var after := 0
+			for s in m.scores:
+				after += s
+			draws += int(after == before)
+		var all: float = used[0] + used[1] + used[2]
+		print("hill, %s, %d cars: average %.0f s, %d of %d by holding, %d draws, free %d%% held %d%% contested %d%%, kings a round %.1f, unseated a round %.1f, broken %.1f, wins %s" % [
+			ArenaMap.ARENAS[arena].name, n, time, by_hold, rounds, draws, used[0] * 100 / all, used[1] * 100 / all, used[2] * 100 / all, float(kings.size()) / rounds, float(outs) / rounds, float(broken) / rounds, m.scores])
+		check(draws <= 1, "rounds are decided")
+		check(by_hold >= rounds / 2, "mostly by holding the hill")
+		check(kings.size() > rounds * 1.3, "and the hill changes hands")
+		m.free()
+
+
 # --- Online: a host and a client in one process, over a simulated connection ---
 
 class Pair extends RefCounted:
@@ -565,7 +712,7 @@ class Pair extends RefCounted:
 	var links: Array[FakeLink]
 	var client_driver: RefCounted
 
-	func _init(delay: float, loss: float, p_client_driver: RefCounted, host_driver: RefCounted = null) -> void:
+	func _init(delay: float, loss: float, p_client_driver: RefCounted, host_driver: RefCounted = null, goal := 0) -> void:
 		client_driver = p_client_driver
 		links = FakeLink.pair("h", "c")
 		for l in links:
@@ -574,7 +721,7 @@ class Pair extends RefCounted:
 			l.loss = loss
 			l.rng.seed = 9
 		var people := [{"id": "h", "name": "Host"}, {"id": "c", "name": "Guest"}]
-		host.setup(links[0], "h", "h", people, 0, 1)
+		host.setup(links[0], "h", "h", people, 0, 1, goal)
 		client.setup(links[1], "c", "h", people)
 		host.ready_to_play.connect(build.bind(host, host_driver if host_driver else AIDriver.new(1)))
 		client.ready_to_play.connect(build.bind(client, client_driver))
@@ -584,7 +731,7 @@ class Pair extends RefCounted:
 		links[0].joined.emit("c")
 
 	func build(info: Dictionary, net: NetSession, driver: RefCounted) -> void:
-		var m := JoustMatch.new(ArenaMap.new(info.arena, info.clutter))
+		var m := JoustMatch.new(ArenaMap.new(info.arena, info.clutter, info.goal))
 		m.rng.seed = 3
 		m.endless = true
 		for i in 2:
@@ -857,6 +1004,29 @@ func _test_net_abuse() -> void:
 	p.links[1].send("h", PackedByteArray([1, 2, 3, 4, 5, 6, 7, 8, 9]), true)
 	p.run(0.5)
 	check(p.host.game.scores == [0, 0] and p.host.game.cars[1].rider_hp <= before and p.host.game.cars[0].pos.is_finite(), "junk and forged results are ignored")
+	p.done()
+
+
+func _test_net_hill() -> void:
+	print("online, king of the hill")
+	# The client is only told the goal by the host.
+	var p := Pair.new(0.05, 0.05, Dummy.new(), Dummy.new(), 1)
+	p.run(4.0)
+	check(p.client.game.map.has_hill() and p.client.goal == 1, "the client plays the host's goal")
+	var h := p.host.game
+	var c := p.client.game
+	h.haywire = false
+	h.cars[1].reset(Vector2.ZERO, 0.0)
+	p.run(3.0)
+	check(h.cars[1].held > 2.5 and absf(h.cars[1].held - c.cars[1].held) < 0.3, "both see the king's time")
+	check(c.on_hill() == [c.cars[1]], "and who the king is")
+	h.cars[1].hurt_rider(200)
+	h._after_damage(h.cars[1], true, false, Vector2.RIGHT, 5.0)
+	p.run(1.0)
+	check(not c.cars[1].alive() and c.cars[1].back > 0.0 and c.cars[1]._flying, "the client sees itself unseated, and how long for")
+	p.run(Rules.HILL_BACK)
+	check(c.cars[1].alive() and not c.cars[1]._flying and c.cars[1]._lance_pivot.visible, "then back in the seat")
+	check(c.cars[1].pos.distance_to(h.cars[1].pos) < 0.5, "in the same place")
 	p.done()
 
 

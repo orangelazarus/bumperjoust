@@ -108,6 +108,14 @@ func _place(dt: float) -> void:
 	_cam.v_offset = randf_range(-s, s)
 
 
+## Look this way at once, after a fresh start.
+func face(angle: float) -> void:
+	_yaw = angle
+	_pitch = 0.0
+	if car:
+		_floor = car.y
+
+
 ## Direction the camera faces, which is also where the lance aims.
 func look_angle() -> float:
 	return _yaw
@@ -246,9 +254,9 @@ class Hud extends Control:
 		_bar(Rect2(92, h - 68, 214, 20), "CAR", car.car_hp, _ghost.y, Color(0.3, 0.72, 0.95))
 		var state := "%2d m/s" % roundi(car.vel.length())
 		if car.alive() and car.wrecked():
-			state = "OUT OF CONTROL - AIM YOUR LANCE!"
+			state = "NEW CAR IN %d - AIM YOUR LANCE!" % ceili(car.back) if car.back > 0.0 else "OUT OF CONTROL - AIM YOUR LANCE!"
 		elif not car.alive():
-			state = "UNSEATED"
+			state = "UNSEATED - BACK IN %d" % ceili(car.back) if car.back > 0.0 else "UNSEATED"
 		_label(Vector2(36, h - 28), state, 16, Color(1, 0.85, 0.45))
 
 		# Scores and clock, top centre.
@@ -264,7 +272,14 @@ class Hud extends Control:
 			for k in JoustMatch.WINS_NEEDED:
 				var at := box.position + Vector2(13 + k * 14, 32)
 				draw_circle(at, 4.5, Color(1, 0.8, 0.3) if k < game.scores[i] else Color(1, 1, 1, 0.18))
-		_centered(Vector2(w / 2, 76), str(ceili(game.clock)), 20, Color.WHITE if game.clock > 10.0 else Color(1, 0.4, 0.3))
+			if game.map.has_hill():
+				var bar := Rect2(box.position + Vector2(0, 45), Vector2(box.size.x, 9))
+				draw_rect(bar, INK)
+				bar.size.x *= clampf(c.held / game.hold_time(), 0.0, 1.0)
+				draw_rect(bar, c.color.lightened(0.25))
+		if game.map.has_hill():
+			_hill(w)
+		_centered(Vector2(w / 2, 86 if game.map.has_hill() else 76), str(ceili(game.clock)), 20, Color.WHITE if game.clock > 10.0 else Color(1, 0.4, 0.3))
 
 		# Bars above opponents.
 		for c in game.cars:
@@ -293,19 +308,41 @@ class Hud extends Control:
 			fs *= minf(1.0, (w - 40.0) / width)
 			_centered(Vector2(w / 2, h * 0.33), _text, int(fs * pop), Color(1, 0.87, 0.4))
 
+	## Who has the hill, and the way there while it is out of view.
+	func _hill(w: float) -> void:
+		var up := game.on_hill()
+		var text := "THE HILL IS FREE"
+		var color := Color(1, 0.87, 0.4)
+		if up.size() > 1:
+			text = "CONTESTED!"
+			color = Color.WHITE
+		elif up.size() == 1:
+			text = "%s %s THE HILL" % [up[0].display_name, "HOLD" if up[0].display_name == "YOU" else "HOLDS"]
+			color = up[0].color.lightened(0.45)
+		_centered(Vector2(w / 2, 108), text, 18, color)
+		if not car.alive() or car in up:
+			return
+		var p3 := Vector3(0, game.map.hill_y, 0)
+		var p := Vector2(-1, -1) if cam.is_position_behind(p3) else cam.unproject_position(p3)
+		if not Rect2(Vector2.ZERO, size).has_point(p):
+			_arrow(Vector2.ZERO, color, "HILL")
+
 	## Arrow near the screen edge towards an opponent who is out of view.
 	func _pointer(c: Car) -> void:
 		if not car.alive():
 			return
-		var to := c.pos - car.pos
+		_arrow(c.pos, c.color.lightened(0.25), "%dm" % roundi(c.pos.distance_to(car.pos)))
+
+	func _arrow(point: Vector2, color: Color, text: String) -> void:
+		var to := point - car.pos
 		var dir := Vector2.from_angle(angle_difference(view.look_angle(), to.angle()) - PI / 2)
 		var at := size / 2.0 + dir * Vector2(size.x * 0.44, size.y * 0.36)
 		var side := dir.orthogonal()
 		var tri := PackedVector2Array([at + dir * 20, at - dir * 10 + side * 14, at - dir * 10 - side * 14])
-		draw_colored_polygon(tri, c.color.lightened(0.25))
+		draw_colored_polygon(tri, color)
 		tri.append(tri[0])
 		draw_polyline(tri, Color(0.05, 0.03, 0.08), 3.0, true)
-		_centered(at - dir * 26 + Vector2(0, 5), "%dm" % roundi(to.length()), 14, Color.WHITE)
+		_centered(at - dir * 26 + Vector2(0, 5), text, 14, Color.WHITE)
 
 	func _bar(rect: Rect2, title: String, value: float, ghost: float, color: Color) -> void:
 		_label(Vector2(36, rect.end.y - 4), title, 14, Color.WHITE)

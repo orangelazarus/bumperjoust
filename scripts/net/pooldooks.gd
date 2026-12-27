@@ -185,6 +185,7 @@ func _take_news(m: Dictionary) -> void:
 		received.emit({
 			"type": "init", "me": str(m.me), "host": _host, "players": m.players,
 			"arena": m.settings.get("arena", 0), "clutter": m.settings.get("obstacles", 0),
+			"goal": m.settings.get("goal", 0),
 		})
 	elif ids != _roster:
 		_roster = ids

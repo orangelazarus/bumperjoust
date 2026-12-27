@@ -13,7 +13,7 @@ const TICK := 1.0 / 120.0
 const SNAPSHOT_EVERY := 4    ## 30 a second.
 const INPUT_EVERY := 2
 const MAX_REPLAY := 48       ## Ticks; beyond 400 ms prediction is just guessing.
-const RULES := 4               ## Raise when old and new versions could not play together.
+const RULES := 5               ## Raise when old and new versions could not play together.
 const CPU_NAMES: Array[String] = ["Lady Crash", "Baron Bump", "Dame Dodgem"]
 const FILL_AFTER := 40.0     ## Seconds before absent players are played by the CPU.
 
@@ -24,6 +24,7 @@ var players: Array = []      ## [{id, name}] in seat order, the same for everyon
 var game: JoustMatch
 var arena := 0
 var clutter := 0
+var goal := 0
 
 var _here := {}
 var _tick := 0
@@ -40,13 +41,14 @@ var _block_count := 0
 var _jump_count := 0          ## Presses so far. Sent as a total, so a lost packet loses nothing.
 
 
-func setup(p_link: NetLink, p_my_id: String, host_id: String, p_players: Array, p_arena := 0, p_clutter := 0) -> void:
+func setup(p_link: NetLink, p_my_id: String, host_id: String, p_players: Array, p_arena := 0, p_clutter := 0, p_goal := 0) -> void:
 	link = p_link
 	my_id = p_my_id
 	is_host = my_id == host_id
 	players = p_players
 	arena = p_arena
 	clutter = p_clutter
+	goal = p_goal
 	link.packet.connect(_on_packet)
 	link.joined.connect(_on_joined)
 	link.left.connect(_on_left)
@@ -93,7 +95,7 @@ func set_roster(ids: Array) -> void:
 # --- Host ---------------------------------------------------------------------
 
 func _start_hosting() -> void:
-	ready_to_play.emit({"arena": arena, "clutter": clutter, "me": _seat(my_id), "names": _names()})
+	ready_to_play.emit({"arena": arena, "clutter": clutter, "goal": goal, "me": _seat(my_id), "names": _names()})
 	# main (or a test) has now built the match and called attach().
 
 
@@ -112,7 +114,7 @@ func attach(p_game: JoustMatch) -> void:
 				_hand_to_cpu(i)
 	game.effect.connect(func(kind: String, args: Array) -> void: _fx.append([kind, args]))
 	game.obstacles_changed.connect(_send_round)
-	_broadcast([Msg.START, arena, clutter, players, RULES], true)
+	_broadcast([Msg.START, arena, clutter, players, RULES, goal], true)
 	game.start_round()
 
 
@@ -261,7 +263,7 @@ func _on_joined(id: String) -> void:
 		if i < 0:
 			return
 		game.cars[i].driver = RemoteDriver.new()
-		_send(id, [Msg.START, arena, clutter, players, RULES], true)
+		_send(id, [Msg.START, arena, clutter, players, RULES, goal], true)
 		_send(id, _round_message(), true)
 	elif _here.size() >= players.size() - 1:
 		_start_hosting()
@@ -315,11 +317,12 @@ func _on_packet(from: String, data: PackedByteArray) -> void:
 func _follow(m: Array) -> void:
 	if m.size() < 4 or not m[3] is Array:
 		return
-	if m.size() != 5 or m[4] != RULES:
+	if m.size() != 6 or m[4] != RULES:
 		status.emit("The host has a different version of the game.\nGet the latest one to play together.")
 		return
 	arena = clampi(int(m[1]), 0, ArenaMap.ARENAS.size() - 1)
 	clutter = clampi(int(m[2]), 0, ArenaMap.CLUTTER.size() - 1)
+	goal = clampi(int(m[5]), 0, ArenaMap.GOALS.size() - 1)
 	players = m[3]
 	if _seat(my_id) < 0:
 		return
@@ -327,7 +330,7 @@ func _follow(m: Array) -> void:
 	_silence = 0.0
 	_history.clear()
 	game = null
-	ready_to_play.emit({"arena": arena, "clutter": clutter, "me": _seat(my_id), "names": _names()})
+	ready_to_play.emit({"arena": arena, "clutter": clutter, "goal": goal, "me": _seat(my_id), "names": _names()})
 
 
 func _follow_round(number: int, o: PackedFloat32Array, spots: PackedVector3Array) -> void:

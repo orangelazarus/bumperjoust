@@ -15,17 +15,22 @@ const NORMALS: Array[Vector2] = [
 ## Decks are [x, z, width, depth, height]. Ramps are [x, z, width, depth, low,
 ## high, uphill x] and climb along x. Both are given by their centre, are solid
 ## down to the floor, and appear twice: once as written, once turned half round.
+## The hill of King of the Hill is [width, depth], always in the very middle.
+## Grand has no deck there, so one is put up for it: lower than the others by
+## more than a step, or drivers would take the wrong ramps to it.
 const ARENAS := [
 	{"name": "Classic", "x": 30.0, "z": 21.0, "corner": 9.0,
-		"decks": [[0, 0, 12, 10, 2.4]], "ramps": [[10, 0, 8, 7, 0, 2.4, -1]]},
+		"decks": [[0, 0, 12, 10, 2.4]], "ramps": [[10, 0, 8, 7, 0, 2.4, -1]], "hill": [12, 10]},
 	{"name": "Grand", "x": 44.0, "z": 31.0, "corner": 13.0,
-		"decks": [[18, -13, 10, 10, 3.0]], "ramps": [[8.5, -13, 9, 6, 0, 3.0, 1], [27.5, -13, 9, 6, 0, 3.0, -1]]},
+		"decks": [[18, -13, 10, 10, 3.0]], "ramps": [[8.5, -13, 9, 6, 0, 3.0, 1], [27.5, -13, 9, 6, 0, 3.0, -1]], "hill": [12, 10],
+		"hill_deck": [0, 0, 12, 10, 2.3], "hill_ramp": [10, 0, 8, 7, 0, 2.3, -1]},
 	{"name": "Colossal", "x": 60.0, "z": 42.0, "corner": 18.0,
-		"decks": [[0, 0, 32, 18, 2.4], [0, 0, 8, 8, 4.8]], "ramps": [[20, 0, 8, 8, 0, 2.4, -1], [7.5, 0, 7, 6, 2.4, 4.8, -1]]},
+		"decks": [[0, 0, 32, 18, 2.4], [0, 0, 8, 8, 4.8]], "ramps": [[20, 0, 8, 8, 0, 2.4, -1], [7.5, 0, 7, 6, 2.4, 4.8, -1]], "hill": [8, 8]},
 	{"name": "Tiltyard", "x": 50.0, "z": 14.0, "corner": 5.0,
-		"decks": [[0, 0, 18, 5.5, 2.4]], "ramps": [[13, 0, 8, 5.5, 0, 2.4, -1]]},
+		"decks": [[0, 0, 18, 5.5, 2.4]], "ramps": [[13, 0, 8, 5.5, 0, 2.4, -1]], "hill": [12, 5.5]},
 ]
 const CLUTTER: Array[String] = ["None", "A few", "Lots"]
+const GOALS: Array[String] = ["Last one seated", "King of the hill"]
 
 const AREA_PER_PAIR := 900.0
 const GAP := 3.6             ## Always leaves room for a car to drive through.
@@ -77,18 +82,42 @@ var half_z: float
 var corner: float
 var clutter: int
 var obstacles: Array[Obstacle] = []
+var hill := Rect2()          ## Empty unless playing King of the Hill.
+var hill_y := 0.0
 
 
-func _init(arena := 0, p_clutter := 0) -> void:
+func _init(arena := 0, p_clutter := 0, goal := 0) -> void:
 	var a: Dictionary = ARENAS[arena]
 	half_x = a.x
 	half_z = a.z
 	corner = a.corner
 	clutter = p_clutter
-	for d: Array in a.decks:
+	var decks: Array = a.decks.duplicate()
+	var ramps: Array = a.ramps.duplicate()
+	if goal == 1 and a.has("hill_deck"):
+		decks.append(a.hill_deck)
+		ramps.append(a.hill_ramp)
+	for d: Array in decks:
 		_add_solid(Rect2(d[0] - d[2] * 0.5, d[1] - d[3] * 0.5, d[2], d[3]), d[4], d[4], 0.0)
-	for r: Array in a.ramps:
+	for r: Array in ramps:
 		_add_solid(Rect2(r[0] - r[2] * 0.5, r[1] - r[3] * 0.5, r[2], r[3]), r[4], r[5], r[6])
+	if goal == 1:
+		var size := Vector2(a.hill[0], a.hill[1])
+		hill = Rect2(-size * 0.5, size)
+		hill_y = ground(Vector2.ZERO)
+
+
+func has_hill() -> bool:
+	return hill.has_area()
+
+
+## Is something with its wheels at height `y` on the hill, or in the air over it?
+func on_hill(p: Vector2, y: float) -> bool:
+	return has_hill() and hill.has_point(p) and y > hill_y - Rules.HILL_BELOW
+
+
+func _off_hill(p: Vector2, margin: float) -> bool:
+	return not has_hill() or not hill.grow(margin).has_point(p)
 
 
 ## The Classic arena without its hill.
@@ -199,19 +228,20 @@ func scatter(rng: RandomNumberGenerator) -> void:
 	_scatter_pickups(rng, area)
 
 
-## One on each top deck, worth the climb, and the rest at random on the floor.
+## One on each top deck, worth the climb (unless it is the hill, whose holder
+## needs no more help), and the rest at random on the floor.
 func _scatter_pickups(rng: RandomNumberGenerator, area: float) -> void:
 	pickups.clear()
 	var highest := 0.0
 	for s in solids:
 		highest = maxf(highest, s.high)
 	for s in solids:
-		if s.uphill == 0.0 and s.high == highest:
+		if s.uphill == 0.0 and s.high == highest and _off_hill(s.rect.get_center(), 0.0):
 			_add_pickup(s.rect.get_center())
 	for i in 1 + roundi(area / 3500.0):
 		for attempt in 40:
 			var p := Vector2(rng.randf_range(-half_x, half_x), rng.randf_range(-half_z, half_z))
-			if clamp_inside(p, 3.0) == p and p.length() > 4.0 and _off_solids(p, 2.0) and push_out(p, 2.0) == p:
+			if clamp_inside(p, 3.0) == p and p.length() > 4.0 and _off_hill(p, 2.0) and _off_solids(p, 2.0) and push_out(p, 2.0) == p:
 				if pickups.all(func(q: Pickup) -> bool: return q.pos.distance_to(p) > 8.0):
 					_add_pickup(p)
 					_add_pickup(-p)
@@ -220,7 +250,7 @@ func _scatter_pickups(rng: RandomNumberGenerator, area: float) -> void:
 	for i in 1 + roundi(area / 3500.0):
 		for attempt in 60:
 			var p := Vector2(rng.randf_range(-half_x, half_x), rng.randf_range(-half_z, half_z))
-			if clamp_inside(p, 9.0) == p and p.length() > 4.0 and _off_solids(p, 2.0) and push_out(p, 2.0) == p:
+			if clamp_inside(p, 9.0) == p and p.length() > 4.0 and _off_hill(p, 2.0) and _off_solids(p, 2.0) and push_out(p, 2.0) == p:
 				if pickups.all(func(q: Pickup) -> bool: return q.pos.distance_to(p) > 6.0):
 					_add_pickup(p, true)
 					_add_pickup(-p, true)
@@ -243,6 +273,8 @@ func _fits(o: Obstacle) -> bool:
 		return false
 	if o.pos.length() < o.radius + GAP * 0.5:
 		return false  # Would touch its own twin.
+	if not _off_hill(o.pos, o.radius + GAP):
+		return false
 	if not _off_solids(o.pos, o.radius + GAP):
 		return false
 	for s in solids:
