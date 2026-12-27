@@ -34,6 +34,7 @@ var lance_pitch := 0.0
 var lance_cooldown := 0.0
 var guard := 0.0             ## Seconds the guard stays up; 0 = down.
 var guard_wait := 0.0        ## Seconds until it can go up again.
+var clash := 0.0             ## My strike was just blocked: seconds left to cancel that.
 var lance_blocked := false   ## Someone is inside the lance's reach.
 var car_hp := Rules.MAX_HP
 var rider_hp := Rules.MAX_HP
@@ -122,6 +123,7 @@ func reset(p_pos: Vector2, p_heading: float) -> void:
 	block = false
 	guard = 0.0
 	guard_wait = 0.0
+	clash = 0.0
 	_flash = 0.0
 	_jump_wait = 0.0
 	lance_pitch = 0.0

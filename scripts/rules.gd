@@ -76,6 +76,9 @@ const GUARD_EDGE := 0.15     ## ...and by one that only just reaches.
 const GUARD_FAIR := 0.4      ## Works in full if the attacker brings this share of the closing
                              ## speed. Less, and it weakens: you are running into the lance.
 const WRECK_GUARD := 0.5     ## A wreck is a turret already: half as much, never perfect.
+const BLOCK_WINS := 0.5      ## A block that stops this share throws the attacker off...
+const CLASH_TIME := 0.2      ## ...unless they block back this soon after: then the blocker is thrown.
+const BLOCK_KICK := 13.0     ## Thrown off at least this fast, like off a pinball bumper.
 const LATE_GUARD := 0.08     ## Online: a remote player's block may arrive this late.
 
 # --- Damage ---
