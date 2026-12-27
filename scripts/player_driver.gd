@@ -129,6 +129,13 @@ func reset() -> void:
 	_rel_pitch = 0.0
 
 
+## Back in the match with a new car: look and aim the way it faces.
+func fresh_start(heading: float) -> void:
+	reset()
+	if view:
+		view.face(heading)
+
+
 func _key(code: Key) -> bool:
 	return Input.is_physical_key_pressed(code)
 

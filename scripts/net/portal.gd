@@ -3,7 +3,8 @@ extends RefCounted
 ## Talks to the web page this game is embedded in (pooldooks.com), which knows
 ## who is playing and carries the introductions between browsers. Messages are
 ## JSON strings:
-##   page -> game  {type: "init", me, host, players: [{id, name}], arena, clutter}
+##   page -> game  {type: "init", me, host, players: [{id, name}], arena, clutter,
+##                  goal}  (goal: 0 or left out = last one seated, 1 = king of the hill)
 ##                 {type: "roster", ids}   {type: "signal", from, data}
 ##   game -> page  {type: "ready"}   {type: "signal", to, data}
 ##                 {type: "result", scores: {id: wins}}

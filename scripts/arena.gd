@@ -3,6 +3,8 @@ extends Node3D
 ## The octagonal floor, padded walls, stands and lighting.
 
 var map: ArenaMap
+var game: JoustMatch         ## Only asked who has the hill.
+var _hill_mat: StandardMaterial3D
 var _crowd_mat: ShaderMaterial
 var _excite := 0.0
 var _props: Node3D
@@ -22,6 +24,14 @@ func _process(dt: float) -> void:
 	_excite = move_toward(_excite, 0.0, dt * 0.35)
 	_crowd_mat.set_shader_parameter("excite", 0.15 + _excite)
 	_time += dt
+	if _hill_mat and game:
+		var up := game.on_hill()
+		var want := Color(1.0, 0.8, 0.3)
+		if up.size() == 1:
+			want = up[0].color
+		elif up.size() > 1:
+			want = Color.WHITE if fmod(_time, 0.4) < 0.2 else Color(0.4, 0.4, 0.45)
+		_hill_mat.albedo_color = Color(want, 0.3 + 0.08 * sin(_time * 4.0))
 	for i in mini(_tokens.size(), map.pickups.size()):
 		_tokens[i].visible = map.pickups[i].wait <= 0.0
 		_tokens[i].rotation.y = _time * 2.0
@@ -33,6 +43,7 @@ func _ready() -> void:
 	_floor()
 	_walls()
 	_decks()
+	_hill()
 	_stands()
 
 
@@ -166,6 +177,27 @@ func _decks() -> void:
 				var m := Car._mesh(self, rail, trim, (u + v) * 0.5)
 				m.basis = Basis.looking_at((v - u).normalized()) * Basis(Vector3.UP, PI / 2)
 		Car._mesh(self, sides.commit(), side, Vector3.ZERO)
+
+
+## A sheet of light over the hill with a low glowing edge, in its king's colour.
+func _hill() -> void:
+	if not map.has_hill():
+		return
+	_hill_mat = StandardMaterial3D.new()
+	_hill_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_hill_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_hill_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	var size := map.hill.size
+	var sheet := PlaneMesh.new()
+	sheet.size = size
+	Car._mesh(self, sheet, _hill_mat, Vector3(0, map.hill_y + 0.03, 0))
+	for way: float in [-1.0, 1.0]:
+		var long := BoxMesh.new()
+		long.size = Vector3(size.x, 0.5, 0.08)
+		Car._mesh(self, long, _hill_mat, Vector3(0, map.hill_y + 0.28, way * size.y * 0.5))
+		var short := BoxMesh.new()
+		short.size = Vector3(0.08, 0.5, size.y)
+		Car._mesh(self, short, _hill_mat, Vector3(way * size.x * 0.5, map.hill_y + 0.28, 0))
 
 
 ## Corners clockwise seen from the front.

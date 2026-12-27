@@ -38,6 +38,8 @@ var lance_blocked := false   ## Someone is inside the lance's reach.
 var car_hp := Rules.MAX_HP
 var rider_hp := Rules.MAX_HP
 var since_contact := 99.0
+var held := 0.0              ## King of the hill: seconds held this round...
+var back := 0.0              ## ...and seconds until a fresh start, 0 = none due.
 
 # Visuals.
 var _body: Node3D
@@ -106,7 +108,9 @@ func vel3() -> Vector3:
 	return Vector3(vel.x, vy, vel.y)
 
 
+## `held` is not touched: it outlives a fresh start.
 func reset(p_pos: Vector2, p_heading: float) -> void:
+	back = 0.0
 	pos = p_pos
 	y = map.ground(pos) if map else 0.0
 	vy = 0.0
@@ -135,19 +139,24 @@ func reset(p_pos: Vector2, p_heading: float) -> void:
 	since_contact = 99.0
 	car_hp = Rules.MAX_HP
 	rider_hp = Rules.MAX_HP
-	_flying = false
-	_rider.transform = Transform3D(Basis.IDENTITY, Vector3(-0.15, 0.75, 0))
-	_rider.visible = true
-	_lance_pivot.visible = true
 	_lift = 0.0
 	_tilt = Vector2.ZERO
 	_drift = Vector2.ZERO
 	_drift_turn = 0.0
+	remount()
+	sync_visuals(0.0)
+
+
+## Rider back in the seat, lance in hand, fire out. Looks only.
+func remount() -> void:
+	_flying = false
+	_rider.transform = Transform3D(Basis.IDENTITY, Vector3(-0.15, 0.75, 0))
+	_rider.visible = true
+	_lance_pivot.visible = true
 	for p in [_smoke, _fire] as Array[CPUParticles3D]:
 		if is_inside_tree():
 			p.restart()
 		p.emitting = false
-	sync_visuals(0.0)
 
 
 func integrate(dt: float) -> void:
@@ -327,12 +336,12 @@ func ease_from(old_pos: Vector2, old_heading: float, old_y: float) -> void:
 		_drift_y = 0.0
 
 
-const PACKED := 21
+const PACKED := 23
 
 func pack() -> PackedFloat32Array:
 	return PackedFloat32Array([pos.x, pos.y, vel.x, vel.y, heading, yaw_vel, lance_angle,
 		lance_cooldown, car_hp, rider_hp, throttle, steer, aim,
-		y, vy, lance_pitch, aim_pitch, jumps, guard, guard_wait, blocks])
+		y, vy, lance_pitch, aim_pitch, jumps, guard, guard_wait, blocks, held, back])
 
 
 func unpack(f: PackedFloat32Array, at: int) -> void:
@@ -355,6 +364,8 @@ func unpack(f: PackedFloat32Array, at: int) -> void:
 	guard = f[at + 18]
 	guard_wait = f[at + 19]
 	blocks = int(f[at + 20])
+	held = f[at + 21]
+	back = f[at + 22]
 	grounded = vy <= 0.0 and y <= map.ground(pos, y) + 0.02
 	jump = false
 	_jump_wait = 0.0
