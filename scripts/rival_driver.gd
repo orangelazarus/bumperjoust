@@ -48,10 +48,10 @@ const DEFAULTS := {
 ## Weights found by tools/ai/tune.py, at the middle difficulty.
 const STYLES := {
 	"allround": {
-		"charge": 1.95, "flank": 0.093, "breathe": 0.336, "greed": 1.597, "space": 8.168, "crowd": 1.197, "hill": 3.108,
-		"finish": 1.169, "caution": 0.606, "wary": 0.232, "punish": 0.421, "near": 1.057, "stick": 0.362, "commit": 0.583,
-		"runup": 9.852, "lead": 0.676, "height": 1.793, "jump": 0.236, "block": 0.819, "feint": 0.201, "glance": 0.221,
-		"brawl": 7.304,
+		"charge": 0.976, "flank": 0.29, "breathe": 1.909, "greed": 1.495, "space": 7.402, "crowd": 1.498, "hill": 3.267,
+		"finish": 0.32, "caution": 1.694, "wary": 0.374, "punish": 0.672, "near": 1.085, "stick": 0.324, "commit": 1.082,
+		"runup": 11.033, "lead": 0.471, "height": 1.675, "jump": 0.193, "block": 0.857, "feint": 0.204, "glance": 0.171,
+		"brawl": 7.446,
 	},
 }
 

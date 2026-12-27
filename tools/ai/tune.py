@@ -94,7 +94,7 @@ def load_human(path):
     return out
 
 
-def judge(results, human):
+def judge(results, human, like=0.5):
     """tag -> {win, by, unlike, score}. A win is worth 1 whatever the number of
     cars, less what luck alone would give, so 0 is an even match."""
     by, traits = {}, {}
@@ -118,7 +118,10 @@ def judge(results, human):
                     if v:
                         gaps.append(min(abs(statistics.mean(v) - mean) / sd, 3))
             d["unlike"] = statistics.mean(gaps)
-        d["score"] = d["win"] - 0.5 * d["unlike"]
+        # Better than even counts for little, or it buys wins by playing unlike people
+        # and makes up for what it is bad at with what it is good at.
+        enough = statistics.mean(v if v < 0 else 0.2 * v for v in means.values()) if human else d["win"]
+        d["score"] = enough - like * d["unlike"]
         out[tag] = d
     return out
 
@@ -133,6 +136,8 @@ def main():
     a.add_argument("--level", type=int, default=1)
     a.add_argument("--persona", choices=PERSONAS, default="allround")
     a.add_argument("--human")
+    a.add_argument("--like", type=float, default=0.5, help="how much playing like --human counts, against winning")
+    a.add_argument("--start", help="weights.json to start from")
     a.add_argument("--check")
     a.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 4) - 4))
     a.add_argument("--seed", type=int, default=1)
@@ -158,7 +163,11 @@ def main():
     keys = [k for k in SPACE if k not in pinned]
     unit = lambda k, v: (v - SPACE[k][1]) / (SPACE[k][2] - SPACE[k][1])
     real = lambda x: {**{k: SPACE[k][1] + min(max(v, 0), 1) * (SPACE[k][2] - SPACE[k][1]) for k, v in x.items()}, **pinned}
-    mean = {k: unit(k, SPACE[k][0]) for k in keys}
+    start = {k: v[0] for k, v in SPACE.items()}
+    if args.start:
+        with open(args.start) as f:
+            start.update(json.load(f))
+    mean = {k: unit(k, start[k]) for k in keys}
     step = {k: 0.18 for k in keys}
     keep = args.tries // 2
     share = [math.log(keep + 1) - math.log(i + 1) for i in range(keep)]
@@ -169,7 +178,7 @@ def main():
             z = {k: rng.gauss(0, 1) for k in keys}
             tries += [{k: min(max(mean[k] + s * step[k] * z[k], 0), 1) for k in keys} for s in (1, -1)]
         jobs = [j for i, x in enumerate(tries) for j in scenarios(real(x), args.level, args.rounds, args.seed * 100000 + gen * 100, i, human)]
-        marks = judge(run(args, jobs), human)
+        marks = judge(run(args, jobs), human, args.like)
         order = sorted(range(len(tries)), key=lambda i: -marks[i]["score"])[:keep]
         new = {k: sum(s * tries[i][k] for s, i in zip(share, order)) for k in keys}
         for k in keys:
