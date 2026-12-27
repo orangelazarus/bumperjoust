@@ -8,6 +8,7 @@ signal shake(pos: Vector2, amount: float)
 signal match_finished(winner: Car)
 signal obstacles_changed
 signal effect(kind: String, args: Array)
+signal clashed(car: Car, what: String)  ## Its strike was blocked: "locked", then "cancelled" or "thrown".
 
 enum Phase { COUNTDOWN, FIGHT, ROUND_END, MATCH_END }
 
@@ -428,6 +429,7 @@ func _clash(a: Car, b: Car, dir: Vector2, closing: float, back: Dictionary) -> v
 		a.clash += Rules.LATE_GUARD  # Their block may be on its way.
 	b.lance_cooldown = maxf(b.lance_cooldown, a.clash)  # Locked too.
 	_clashes.append({"a": a, "b": b, "dir": dir, "closing": closing, "back": back})
+	clashed.emit(a, "locked")
 
 
 func _settle_clashes(dt: float) -> void:
@@ -448,9 +450,11 @@ func _settle_clashes(dt: float) -> void:
 			b.guard = 0.0
 			b.lance_cooldown = Rules.STRIKE_COOLDOWN
 			_throw_off(b, s.dir)
+			clashed.emit(a, "cancelled")
 		elif a.clash <= 0.0:
 			_clashes.erase(s)
 			_throw_off(a, -s.dir)
+			clashed.emit(a, "thrown")
 			if not s.back.is_empty():
 				var was_wrecked := a.wrecked()
 				a.hurt_rider(s.back.rider)

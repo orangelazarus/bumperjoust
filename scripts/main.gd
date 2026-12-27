@@ -254,7 +254,15 @@ func start(mode: String) -> void:
 			game.add_car(Car.new(who.to_upper(), COLORS[i], true), PlayerDriver.new(i, humans == 1))
 		else:
 			game.add_car(Car.new(CPU_NAMES[i], COLORS[i]), AIDriver.new(Settings.skill))
+	for c in game.cars:
+		c.start_blocks = Settings.blocks
+		c.start_jumps = Settings.jumps
 	game.endless = humans == 0
+	if humans > 0 and "--record" in OS.get_cmdline_user_args():
+		var who: Array[String] = []
+		for c in game.cars:
+			who.append("human" if c.driver is PlayerDriver else "old")
+		game.add_child(Recorder.new(game, who))
 	if humans > 0:
 		game.sfx = sfx
 	game.start_round()
@@ -392,9 +400,13 @@ func _build_menu() -> Control:
 	box.add_child(_gap(14))
 	box.add_child(_button("duel", "Duel  -  you vs 1 CPU", start.bind("duel")))
 	box.add_child(_button("melee", "Melee  -  you vs 3 CPUs", start.bind("melee")))
-	box.add_child(_button("versus", "2 Players  -  split screen", start.bind("versus")))
+	var people := HBoxContainer.new()
+	people.alignment = BoxContainer.ALIGNMENT_CENTER
+	people.add_theme_constant_override("separation", 10)
+	people.add_child(_button("versus", "2 Players  -  split screen", start.bind("versus")))
 	if PoolDooks.available():
-		box.add_child(_button("online", "Join online game  -  pooldooks.com", _show_join))
+		people.add_child(_button("online", "Join online game  -  pooldooks.com", _show_join))
+	box.add_child(people)
 	var row := HBoxContainer.new()
 	row.alignment = BoxContainer.ALIGNMENT_CENTER
 	row.add_theme_constant_override("separation", 10)
@@ -406,6 +418,12 @@ func _build_menu() -> Control:
 	row.add_child(_choice("arena", "Arena", arenas))
 	row.add_child(_choice("clutter", "Obstacles", ArenaMap.CLUTTER))
 	box.add_child(row)
+	var points := HBoxContainer.new()
+	points.alignment = BoxContainer.ALIGNMENT_CENTER
+	points.add_theme_constant_override("separation", 10)
+	points.add_child(_choice("blocks", "Start with blocks", _counts(Rules.BLOCK_MAX)))
+	points.add_child(_choice("jumps", "Start with jumps", _counts(Rules.JUMP_MAX)))
+	box.add_child(points)
 	box.add_child(_look_sliders())
 	if not OS.has_feature("web"):
 		box.add_child(_button("quit", "Quit", get_tree().quit))
@@ -469,6 +487,13 @@ func _build_pause() -> Control:
 
 
 ## Button that steps through the values of one Settings field.
+func _counts(most: int) -> Array[String]:
+	var names: Array[String] = []
+	for i in most + 1:
+		names.append(str(i))
+	return names
+
+
 func _choice(field: String, title: String, names: Array[String]) -> Button:
 	var b := _button(field, "", Callable())
 	b.custom_minimum_size.x = 270 if field == "goal" else 226
@@ -477,6 +502,8 @@ func _choice(field: String, title: String, names: Array[String]) -> Button:
 			"skill": return Settings.skill
 			"arena": return Settings.arena
 			"goal": return Settings.goal
+			"blocks": return Settings.blocks
+			"jumps": return Settings.jumps
 		return Settings.clutter
 	var label := func() -> void: b.text = "%s:  %s" % [title, names[current.call()]]
 	label.call()
@@ -487,6 +514,8 @@ func _choice(field: String, title: String, names: Array[String]) -> Button:
 			"arena": Settings.arena = next
 			"goal": Settings.goal = next
 			"clutter": Settings.clutter = next
+			"blocks": Settings.blocks = next
+			"jumps": Settings.jumps = next
 		Settings.save_file()
 		label.call()
 		start("attract"))  # Show the choice behind the menu.

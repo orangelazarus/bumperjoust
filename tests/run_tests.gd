@@ -19,6 +19,7 @@ func _initialize() -> void:
 		_test_pickups()
 		_test_block()
 		_test_clash()
+		_test_recorder()
 		_test_bouncer()
 	if parts.is_empty() or "ai2" in parts:
 		_test_ai_rounds(2)
@@ -923,9 +924,45 @@ func _test_clash() -> void:
 		var m := clash(0.08, late[0], late[1])
 		check(m.cars[0].vel.x < -Rules.BLOCK_KICK * 0.9 and m.cars[0].rider_hp < 100.0, "%s: no cancel" % late[2])
 		m.free()
+	_test_starting_points()
 	var w := clash(0.08, -1.0, 1, true)
 	check(w.cars[0].vel.x > -5.0 and w.cars[0].clash == 0.0, "a wreck's half block throws nobody")
 	w.free()
+
+
+func _test_starting_points() -> void:
+	var m := duel()
+	var c := m.cars[0]
+	c.start_blocks = 3
+	c.start_jumps = 0
+	m.start_round()
+	check(c.blocks == 3 and c.jumps == 0 and m.cars[1].blocks == Rules.BLOCK_START, "start with as many blocks and jumps as were chosen")
+	m._bring_back(c)
+	check(c.blocks == 3 and c.jumps == 0, "also when put back in King of the Hill")
+	m.free()
+
+
+## What a recording says about a block being cancelled, and not.
+func _test_recorder() -> void:
+	print("recorder")
+	for press: bool in [true, false]:
+		var m := duel()
+		var rec := Recorder.new(m, ["human", "old"])
+		place(m, 6.6, 14, 0)
+		m.cars[1].lance_cooldown = 9.0
+		m.cars[1].block = true
+		var wait := 12
+		for i in 90:
+			m.step(1.0 / 120)
+			rec.sample()
+			if m.cars[0].clash > 0.0:
+				wait -= 1
+				m.cars[0].block = press and wait == 0
+		var said := rec.events.filter(func(e: Array) -> bool: return e[3] == 0).map(func(e: Array) -> String: return e[0])
+		check(said == (["locked", "cancelled", "guard"] if press else ["locked", "thrown"]), "notes what happened: %s" % [said])
+		check(rec.frames.size() > 0 and rec.frames.size() % (Car.PACKED * 2) == 0, "and where the cars were")
+		rec.free()
+		m.free()
 
 
 func _test_block() -> void:
