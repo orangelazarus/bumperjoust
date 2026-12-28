@@ -38,6 +38,10 @@ func _ready() -> void:
 		"zap": _make(0.18, func(t: float) -> float: return _noise() * (0.35 if fmod(t, 0.03) < 0.012 else 0.05) * exp(-t * 9.0)),
 		"parry": _make(0.9, func(t: float) -> float:
 			return (sin(TAU * 1568.0 * t) + 0.6 * sin(TAU * 2349.0 * t) + 0.3 * sin(TAU * 3951.0 * t)) * exp(-t * 5.0) * 0.45),
+		# Two quick rising notes: block back, now.
+		"alert": _make(0.24, func(t: float) -> float:
+			var f := 880.0 if t < 0.08 else 1320.0
+			return signf(sin(TAU * f * t)) * 0.3 * minf(1.0, (0.24 - t) * 12.0)),
 		"cheer": _make_cheer(),
 	}
 	for i in 14:

@@ -37,6 +37,7 @@ var lance_cooldown := 0.0
 var guard := 0.0             ## Seconds the guard stays up; 0 = down.
 var guard_wait := 0.0        ## Seconds until it can go up again.
 var clash := 0.0             ## My strike was just blocked: seconds left to cancel that.
+var cue := 0.0               ## Looks only: seconds left of telling the player to block back.
 var lance_blocked := false   ## Someone is inside the lance's reach.
 var car_hp := Rules.MAX_HP
 var rider_hp := Rules.MAX_HP
@@ -126,6 +127,7 @@ func reset(p_pos: Vector2, p_heading: float) -> void:
 	guard = 0.0
 	guard_wait = 0.0
 	clash = 0.0
+	cue = 0.0
 	_flash = 0.0
 	_jump_wait = 0.0
 	lance_pitch = 0.0
@@ -376,6 +378,7 @@ func unpack(f: PackedFloat32Array, at: int) -> void:
 
 
 func sync_visuals(dt: float) -> void:
+	cue = maxf(0.0, cue - dt)
 	var ease_out := exp(-10.0 * dt)
 	_drift *= ease_out
 	_drift_turn *= ease_out

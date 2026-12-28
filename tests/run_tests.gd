@@ -888,7 +888,7 @@ func clash(early: float, after: float, blocks := 1, wreck := false) -> JoustMatc
 		m.step(1.0 / 120)
 	var t := 0.0
 	var pressed := false
-	while t < 0.4 and maxf(absf(a.vel.x), absf(b.vel.x)) < Rules.BLOCK_KICK * 0.9:
+	while t < Rules.CLASH_TIME + 0.2 and maxf(absf(a.vel.x), absf(b.vel.x)) < Rules.BLOCK_KICK * 0.9:
 		if after >= 0.0 and t >= after and not pressed:
 			pressed = true
 			a.block = true
@@ -925,9 +925,28 @@ func _test_clash() -> void:
 		check(m.cars[0].vel.x < -Rules.BLOCK_KICK * 0.9 and m.cars[0].rider_hp < 100.0, "%s: no cancel" % late[2])
 		m.free()
 	_test_starting_points()
+	_test_cue()
 	var w := clash(0.08, -1.0, 1, true)
 	check(w.cars[0].vel.x > -5.0 and w.cars[0].clash == 0.0, "a wreck's half block throws nobody")
 	w.free()
+
+
+## Tells the player who can block back, and nobody else.
+func _test_cue() -> void:
+	for blocks in 2:
+		var m := duel()
+		m.cars[0].driver = PlayerDriver.new()
+		place(m, 6.6, 14, 0)
+		m.cars[0].blocks = blocks
+		m.cars[1].lance_cooldown = 9.0
+		m.cars[1].block = true
+		var most := [0.0, 0.0]
+		for i in 120:
+			m.step(1.0 / 120)
+			for k in 2:
+				most[k] = maxf(most[k], m.cars[k].cue)
+		check((most[0] > Rules.CLASH_TIME * 0.9) == (blocks > 0) and most[1] == 0.0 and m.cars[0].cue == 0.0, "with %d blocks left, %s" % [blocks, "the player is told to block back, for as long as they can" if blocks else "nobody is told to"])
+		m.free()
 
 
 func _test_starting_points() -> void:

@@ -428,7 +428,9 @@ func _clash(a: Car, b: Car, dir: Vector2, closing: float, back: Dictionary) -> v
 	if a.driver is RemoteDriver:
 		a.clash += Rules.LATE_GUARD  # Their block may be on its way.
 	b.lance_cooldown = maxf(b.lance_cooldown, a.clash)  # Locked too.
-	_clashes.append({"a": a, "b": b, "dir": dir, "closing": closing, "back": back})
+	_clashes.append({"a": a, "b": b, "dir": dir, "closing": closing, "back": back, "spark": 0.0})
+	if a.blocks > 0 and a.guard_wait < a.clash:
+		_fx("cue", [cars.find(a), a.clash])
 	clashed.emit(a, "locked")
 
 
@@ -437,6 +439,12 @@ func _settle_clashes(dt: float) -> void:
 		var a: Car = s.a
 		var b: Car = s.b
 		a.clash = maxf(0.0, a.clash - dt)
+		s.spark -= dt
+		if s.spark <= 0.0:
+			# Lances grinding where they meet, for as long as it is undecided.
+			s.spark = 0.05
+			var mid := (a.pos + b.pos) * 0.5
+			_sparks(Vector3(mid.x, (a.y + b.y) * 0.5 + Rules.LANCE_HEIGHT, mid.y), 10)
 		if phase != Phase.FIGHT or not a.alive() or not b.alive():
 			a.clash = 0.0
 			_clashes.erase(s)
@@ -450,6 +458,7 @@ func _settle_clashes(dt: float) -> void:
 			b.guard = 0.0
 			b.lance_cooldown = Rules.STRIKE_COOLDOWN
 			_throw_off(b, s.dir)
+			_fx("cue", [cars.find(a), 0.0])
 			clashed.emit(a, "cancelled")
 		elif a.clash <= 0.0:
 			_clashes.erase(s)
@@ -699,6 +708,13 @@ func show_effect(kind: String, args: Array) -> void:
 			cars[args[0]].jolt(args[1], args[2])
 		"guarded":
 			cars[args[0]].guarded(args[1])
+		"cue":
+			# Only for whoever is playing that car on this screen.
+			var told := cars[args[0]]
+			if told.driver is PlayerDriver:
+				told.cue = args[1]
+				if sfx and told.cue > 0.0:
+					sfx.play("alert")
 		"unseat":
 			cars[args[0]].unseat(args[1], args[2])
 		"back":
