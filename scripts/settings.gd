@@ -12,6 +12,8 @@ static var skill := 1
 static var arena := 0
 static var clutter := 1
 static var goal := 0        ## Index into ArenaMap.GOALS.
+static var blocks := Rules.BLOCK_START ## Points everybody starts with. Local games only.
+static var jumps := Rules.JUMP_START
 
 
 static func load_file() -> void:
@@ -22,6 +24,8 @@ static func load_file() -> void:
 		skill = clampi(int(f.get_value("game", "skill", 1)), 0, AIDriver.LEVELS.size() - 1)
 		arena = clampi(int(f.get_value("game", "arena", 0)), 0, ArenaMap.ARENAS.size() - 1)
 		clutter = clampi(int(f.get_value("game", "clutter", 1)), 0, ArenaMap.CLUTTER.size() - 1)
+		blocks = clampi(int(f.get_value("game", "blocks", Rules.BLOCK_START)), 0, Rules.BLOCK_MAX)
+		jumps = clampi(int(f.get_value("game", "jumps", Rules.JUMP_START)), 0, Rules.JUMP_MAX)
 		goal = clampi(int(f.get_value("game", "goal", 0)), 0, ArenaMap.GOALS.size() - 1)
 
 
@@ -33,4 +37,6 @@ static func save_file() -> void:
 	f.set_value("game", "arena", arena)
 	f.set_value("game", "clutter", clutter)
 	f.set_value("game", "goal", goal)
+	f.set_value("game", "blocks", blocks)
+	f.set_value("game", "jumps", jumps)
 	f.save(PATH)

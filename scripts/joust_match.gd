@@ -8,6 +8,7 @@ signal shake(pos: Vector2, amount: float)
 signal match_finished(winner: Car)
 signal obstacles_changed
 signal effect(kind: String, args: Array)
+signal clashed(car: Car, what: String)  ## Its strike was blocked: "locked", then "cancelled" or "thrown".
 
 enum Phase { COUNTDOWN, FIGHT, ROUND_END, MATCH_END }
 
@@ -34,6 +35,7 @@ var _count := 0
 var haywire := true          ## Broken cars drive themselves.
 var _stalemate := 0.0
 var _late: Array[Dictionary] = []  ## Strikes waiting for a remote player's block.
+var _clashes: Array[Dictionary] = [] ## Blocks that the attacker can still cancel.
 
 
 func _init(p_map: ArenaMap = null) -> void:
@@ -69,6 +71,7 @@ func start_round() -> void:
 	_stalemate = 0.0
 	_hitstop = 0.0
 	_late.clear()
+	_clashes.clear()
 
 
 func _physics_process(dt: float) -> void:
@@ -110,6 +113,7 @@ func step(dt: float) -> void:
 			_sparks(Vector3(car.pos.x, car.y + 0.7, car.pos.y), 10)
 		_move(car, dt)
 	_pickups(dt)
+	_settle_clashes(dt)
 	_settle_late(dt)
 	_lances()
 	for i in cars.size():
@@ -407,14 +411,80 @@ func _apply_strike(a: Car, b: Car, dir3: Vector3, closing: float, offset: float,
 		label += " glance"
 	_popup(_over(b), label, a.color.lightened(0.55), 1.0 + power * 0.5)
 	_after_damage(b, was_alive, was_wrecked, dir, closing)
+	if held.share >= Rules.BLOCK_WINS and b.alive():
+		_clash(a, b, dir, closing, {})
 
 
-## A perfect block: the strike hits whoever made it.
+## Their lances lock for a moment. Then the attacker is thrown off, or, if they
+## block back in time, the blocker is. `back` is the damage a perfect block returns.
+func _clash(a: Car, b: Car, dir: Vector2, closing: float, back: Dictionary) -> void:
+	if not a.alive():
+		return  # Both lances landed at once.
+	# Neither gets any closer meanwhile.
+	var shared := (a.vel + b.vel) * 0.5
+	a.vel = shared
+	b.vel = shared
+	a.clash = Rules.CLASH_TIME
+	if a.driver is RemoteDriver:
+		a.clash += Rules.LATE_GUARD  # Their block may be on its way.
+	b.lance_cooldown = maxf(b.lance_cooldown, a.clash)  # Locked too.
+	_clashes.append({"a": a, "b": b, "dir": dir, "closing": closing, "back": back, "spark": 0.0})
+	if a.blocks > 0 and a.guard_wait < a.clash:
+		_fx("cue", [cars.find(a), a.clash])
+	clashed.emit(a, "locked")
+
+
+func _settle_clashes(dt: float) -> void:
+	for s: Dictionary in _clashes.duplicate():
+		var a: Car = s.a
+		var b: Car = s.b
+		a.clash = maxf(0.0, a.clash - dt)
+		s.spark -= dt
+		if s.spark <= 0.0:
+			# Lances grinding where they meet, for as long as it is undecided.
+			s.spark = 0.05
+			var mid := (a.pos + b.pos) * 0.5
+			_sparks(Vector3(mid.x, (a.y + b.y) * 0.5 + Rules.LANCE_HEIGHT, mid.y), 10)
+		if phase != Phase.FIGHT or not a.alive() or not b.alive():
+			a.clash = 0.0
+			_clashes.erase(s)
+		elif a.guard > 0.0:
+			a.clash = 0.0
+			_clashes.erase(s)
+			_fx("guarded", [cars.find(a), true])
+			_popup(_over(a), "BLOCK CANCELLED!", Color(1.0, 0.95, 0.6), 1.6)
+			_play("parry", a.pos, 1.0)
+			# Their shield is gone, and their lance is no danger for a while either.
+			b.guard = 0.0
+			b.lance_cooldown = Rules.STRIKE_COOLDOWN
+			_throw_off(b, s.dir)
+			_fx("cue", [cars.find(a), 0.0])
+			clashed.emit(a, "cancelled")
+		elif a.clash <= 0.0:
+			_clashes.erase(s)
+			_throw_off(a, -s.dir)
+			clashed.emit(a, "thrown")
+			if not s.back.is_empty():
+				var was_wrecked := a.wrecked()
+				a.hurt_rider(s.back.rider)
+				a.hurt_car(s.back.car)
+				_popup(_over(a), "%d back!" % roundi(maxf(s.back.rider, s.back.car)), b.color.lightened(0.55), 1.3)
+				_after_damage(a, true, was_wrecked, -s.dir, s.closing)
+
+
+## Lost a block: bounced away as if off a pinball bumper.
+func _throw_off(car: Car, out: Vector2) -> void:
+	car.vel += out * maxf(0.0, Rules.BLOCK_KICK - car.vel.dot(out))
+	car.since_contact = 0.0
+	_play("boing", car.pos, 0.6)
+	_jolt(car, out, 12.0)
+
+
+## A perfect block: the strike goes back to whoever made it, unless they cancel it.
 func _throw_back(a: Car, b: Car, dir: Vector2, closing: float, dmg: Dictionary) -> void:
 	a.lance_cooldown = Rules.STRIKE_COOLDOWN
 	a.since_contact = 0.0
 	b.since_contact = 0.0
-	a.vel -= dir * closing * 0.5
 	var power := clampf(closing / 28.0, 0.3, 1.0)
 	_hitstop = maxf(_hitstop, power * 0.12)
 	_shake(a.pos, power)
@@ -423,13 +493,7 @@ func _throw_back(a: Car, b: Car, dir: Vector2, closing: float, dmg: Dictionary) 
 	var at := b.pos - dir * 1.4
 	_sparks(Vector3(at.x, b.y + Rules.LANCE_HEIGHT, at.y), int(20 + 40 * power))
 	_popup(_over(b), "PERFECT BLOCK!", Color(1.0, 0.95, 0.6), 1.6)
-	if not a.alive():
-		return  # Both lances landed at once.
-	var was_wrecked := a.wrecked()
-	a.hurt_rider(dmg.rider)
-	a.hurt_car(dmg.car)
-	_popup(_over(a), "%d back!" % roundi(maxf(dmg.rider, dmg.car)), b.color.lightened(0.55), 1.3)
-	_after_damage(a, true, was_wrecked, -dir, closing)
+	_clash(a, b, dir, closing, dmg)
 
 
 func _bump(a: Car, b: Car) -> void:
@@ -593,6 +657,7 @@ func _bring_back(car: Car) -> void:
 			best = p
 	# Nothing that was under way still applies to them.
 	_late = _late.filter(func(s: Dictionary) -> bool: return s.a != car and s.b != car)
+	_clashes = _clashes.filter(func(s: Dictionary) -> bool: return s.a != car and s.b != car)
 	car.reset(best, (-best).angle())
 	_fx("back", [cars.find(car), car.heading])
 	_play("pickup", best, 0.8)
@@ -643,6 +708,13 @@ func show_effect(kind: String, args: Array) -> void:
 			cars[args[0]].jolt(args[1], args[2])
 		"guarded":
 			cars[args[0]].guarded(args[1])
+		"cue":
+			# Only for whoever is playing that car on this screen.
+			var told := cars[args[0]]
+			if told.driver is PlayerDriver:
+				told.cue = args[1]
+				if sfx and told.cue > 0.0:
+					sfx.play("alert")
 		"unseat":
 			cars[args[0]].unseat(args[1], args[2])
 		"back":

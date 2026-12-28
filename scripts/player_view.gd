@@ -295,6 +295,13 @@ class Hud extends Control:
 			draw_rect(Rect2(p.x - 31, p.y - 1, 62 * c.rider_hp / 100.0, 6), Color(0.95, 0.27, 0.3))
 			draw_rect(Rect2(p.x - 31, p.y + 6, 62 * c.car_hp / 100.0, 4), Color(0.3, 0.72, 0.95))
 
+		if car.cue > 0.0:
+			var at := Vector2(w / 2, h * 0.4)
+			var wide := minf(460.0, w - 20.0)
+			draw_rect(Rect2(at.x - wide / 2, at.y - 46, wide, 72), INK)
+			_centered(at, "BLOCKED!  BLOCK BACK!", int(minf(36.0, w / 16.0)), Color(0.55, 0.88, 1.0))
+			draw_rect(Rect2(at.x - wide / 2, at.y + 18, wide * minf(car.cue / Rules.CLASH_TIME, 1.0), 8), Color(1.0, 0.87, 0.4))
+
 		if view.thumb >= 0:
 			draw_circle(view.thumb_from, THUMB_REACH, Color(1, 1, 1, 0.10))
 			draw_circle(view.thumb_from + (view.thumb_at - view.thumb_from).limit_length(THUMB_REACH), 30, Color(1, 1, 1, 0.35))
