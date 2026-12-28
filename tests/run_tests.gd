@@ -525,10 +525,32 @@ func _test_rival() -> void:
 				break
 	check(pressed > 25, "can block back in time (%d of 40)" % pressed)
 	check(soonest > 0.02, "but not at once (%.2f s)" % soonest)
-	var hill := ArenaMap.new(0, 1, 1)
-	check(RivalDriver.pick(1, ArenaMap.new(0, 1, 0), 4) is RivalDriver and RivalDriver.pick(1, hill, 2) is RivalDriver, "is the usual opponent")
-	check(not RivalDriver.pick(1, hill, 4) is RivalDriver, "but not in a crowd on the hill")
 	m.free()
+
+	# A crowded hill: it stays up there to stop their clock, and shoves.
+	var up := {}
+	for contest: float in [0.0, RivalDriver.MOB]:
+		m = JoustMatch.new(ArenaMap.new(0, 0, 1))
+		m.rng.seed = 7
+		m.endless = true
+		seed(7)
+		m.add_car(Car.new("Me", Color.RED), RivalDriver.new(1, RivalDriver.STYLES.allround.merged({"contest": contest})))
+		for i in 3:
+			m.add_car(Car.new("CPU%d" % i, Color.BLUE), AIDriver.new(1))
+		var shared := 0
+		var fought := 0
+		for r in 6:
+			m.start_round()
+			while m.phase != JoustMatch.Phase.ROUND_END:
+				m.step(dt)
+				if m.phase == JoustMatch.Phase.FIGHT:
+					fought += 1
+					shared += int(m.cars[0] in m.on_hill())
+		up[contest] = float(shared) / fought
+		m.free()
+	check(up[RivalDriver.MOB] > up[0.0], "contests a crowded hill (up there %.0f%% of the time, %.0f%% without)" % [up[RivalDriver.MOB] * 100, up[0.0] * 100])
+	check(RivalDriver.pick(1, ArenaMap.new(0, 1, 1), 4).weights.contest == RivalDriver.MOB, "which matches of three or more ask for")
+	check(RivalDriver.pick(1, ArenaMap.new(0, 1, 1), 2).weights.contest == 0.0, "but duels do not")
 
 	for goal in 2:
 		m = JoustMatch.new(ArenaMap.new(0, 1, goal))
