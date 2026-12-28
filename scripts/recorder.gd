@@ -73,6 +73,6 @@ func save() -> void:
 	if f == null:
 		push_warning("Could not save " + path)
 		return
-	f.store_var({"version": 2, "events": events, "blocks": Settings.blocks, "jumps": Settings.jumps, "stride": Car.PACKED, "who": who, "half_x": game.map.half_x, "arena": Settings.arena,
+	f.store_var({"version": 3, "events": events, "blocks": Settings.blocks, "jumps": Settings.jumps, "stride": Car.PACKED, "who": who, "half_x": game.map.half_x, "arena": Settings.arena,
 		"clutter": Settings.clutter, "goal": Settings.goal, "skill": Settings.skill, "scores": game.scores, "frames": frames})
 	f.close()

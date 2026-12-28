@@ -211,8 +211,9 @@ func _dodge(car: Car, cars: Array[Car], dt: float) -> void:
 		_clashed = false
 	elif not _clashed:
 		_clashed = true
+		_block_in = -1.0  # Whatever I had in mind, this changes it.
 		if car.blocks > 0 and randf() < level.cancel:
-			_block_in = randf_range(0.08, 0.18)
+			_block_in = randf_range(0.13, 0.25)
 	if _threat:
 		if not _threat.alive() or _threat.pos.distance_to(car.pos) > 14.0 or _threat.lance_cooldown > 0.0:
 			_threat = null

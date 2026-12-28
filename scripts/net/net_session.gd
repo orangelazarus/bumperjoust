@@ -13,7 +13,7 @@ const TICK := 1.0 / 120.0
 const SNAPSHOT_EVERY := 4    ## 30 a second.
 const INPUT_EVERY := 2
 const MAX_REPLAY := 48       ## Ticks; beyond 400 ms prediction is just guessing.
-const RULES := 5               ## Raise when old and new versions could not play together.
+const RULES := 6               ## Raise when old and new versions could not play together.
 const CPU_NAMES: Array[String] = ["Lady Crash", "Baron Bump", "Dame Dodgem"]
 const FILL_AFTER := 40.0     ## Seconds before absent players are played by the CPU.
 
@@ -154,7 +154,7 @@ func _round_message() -> Array:
 	var k := PackedVector3Array()
 	for x in game.map.pickups:
 		k.append(Vector3(x.pos.x, x.pos.y, float(x.block)))
-	return [Msg.ROUND, game.round_no, o, k]
+	return [Msg.ROUND, game.round_no, o, k, game.starts]
 
 
 func _hand_to_cpu(i: int) -> void:
@@ -302,8 +302,8 @@ func _on_packet(from: String, data: PackedByteArray) -> void:
 		Msg.START:
 			_follow(m)
 		Msg.ROUND:
-			if game and m.size() == 4 and m[2] is PackedFloat32Array and m[3] is PackedVector3Array:
-				_follow_round(m[1], m[2], m[3])
+			if game and m.size() == 5 and m[2] is PackedFloat32Array and m[3] is PackedVector3Array and _are_starts(m[4]):
+				_follow_round(m[1], m[2], m[3], m[4])
 		Msg.SNAPSHOT:
 			if game:
 				_apply_snapshot(m)
@@ -333,7 +333,16 @@ func _follow(m: Array) -> void:
 	ready_to_play.emit({"arena": arena, "clutter": clutter, "goal": goal, "me": _seat(my_id), "names": _names()})
 
 
-func _follow_round(number: int, o: PackedFloat32Array, spots: PackedVector3Array) -> void:
+## One start for each car, no two the same.
+func _are_starts(v: Variant) -> bool:
+	if not v is PackedInt32Array:
+		return false
+	var sorted: PackedInt32Array = v.duplicate()
+	sorted.sort()
+	return sorted == PackedInt32Array(range(game.cars.size()))
+
+
+func _follow_round(number: int, o: PackedFloat32Array, spots: PackedVector3Array, starts: PackedInt32Array) -> void:
 	var list: Array[ArenaMap.Obstacle] = []
 	for i in range(0, o.size() - 3, 4):
 		var x := ArenaMap.Obstacle.new()
@@ -348,7 +357,7 @@ func _follow_round(number: int, o: PackedFloat32Array, spots: PackedVector3Array
 		k.pos = Vector2(p.x, p.y)
 		k.block = p.z > 0.5
 		pickups.append(k)
-	game.follow_round(number, list, pickups)
+	game.follow_round(number, list, pickups, starts)
 
 
 func _seat(id: String) -> int:

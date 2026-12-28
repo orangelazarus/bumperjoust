@@ -108,6 +108,10 @@ func _place(dt: float) -> void:
 	_cam.v_offset = randf_range(-s, s)
 
 
+func clear_message() -> void:
+	_hud.show_message("", 0.0, "")
+
+
 ## Look this way at once, after a fresh start.
 func face(angle: float) -> void:
 	_yaw = angle
@@ -205,6 +209,7 @@ class Hud extends Control:
 	var view: PlayerView
 	var _font := FontVariation.new()
 	var _text := ""
+	var _why := ""
 	var _left := 0.0
 	var _age := 0.0
 	var _ghost := Vector2(100, 100)
@@ -215,8 +220,9 @@ class Hud extends Control:
 		_font.base_font = ThemeDB.fallback_font
 		_font.variation_embolden = 0.9
 
-	func show_message(text: String, seconds: float) -> void:
+	func show_message(text: String, seconds: float, why: String) -> void:
 		_text = text
+		_why = why
 		_left = seconds
 		_age = 0.0
 
@@ -261,14 +267,25 @@ class Hud extends Control:
 
 		# Scores and clock, top centre.
 		var n := game.cars.size()
-		var chip := minf(118.0, (w - 100.0) / (n + 1))
+		var chip := minf(168.0, (w - 24.0) / n - 2.0)
 		var x := w / 2.0 - chip * n / 2.0
+		var order := game.by_points()
+		var leader: Car = order[0] if order.size() > 1 and order[0].points - order[1].points >= 0.5 else null
+		if game.map.has_hill():
+			order = game.cars.duplicate()
+			order.sort_custom(func(a: Car, b: Car) -> bool: return a.held > b.held)
+			leader = order[0] if order[0].held - order[1].held >= 0.05 else null
 		for i in n:
 			var c := game.cars[i]
 			var box := Rect2(x + i * chip + 2, 12, chip - 4, 42)
 			draw_rect(box, INK)
 			draw_rect(Rect2(box.position, Vector2(box.size.x, 4)), c.color if c.alive() else Color(0.35, 0.35, 0.4))
-			_label(box.position + Vector2(8, 22), c.display_name, 14, Color.WHITE if c.alive() else Color(0.55, 0.55, 0.6))
+			var ink := Color.WHITE if c.alive() else Color(0.55, 0.55, 0.6)
+			# Points, in gold for whoever would win on them now. On the hill it is time that counts.
+			var got := "%ds" % floori(c.held) if game.map.has_hill() else str(roundi(c.points))
+			var wide := _font.get_string_size(got, HORIZONTAL_ALIGNMENT_LEFT, -1, 16).x
+			_label(box.position + Vector2(box.size.x - wide - 8, 23), got, 16, Color(1, 0.8, 0.3) if c == leader else ink)
+			_label(box.position + Vector2(8, 22), _fitted(c.display_name, 14, box.size.x - wide - 24), 14, ink)
 			for k in JoustMatch.WINS_NEEDED:
 				var at := box.position + Vector2(13 + k * 14, 32)
 				draw_circle(at, 4.5, Color(1, 0.8, 0.3) if k < game.scores[i] else Color(1, 1, 1, 0.18))
@@ -314,6 +331,8 @@ class Hud extends Control:
 			var width := _font.get_string_size(_text, HORIZONTAL_ALIGNMENT_LEFT, -1, int(fs)).x
 			fs *= minf(1.0, (w - 40.0) / width)
 			_centered(Vector2(w / 2, h * 0.33), _text, int(fs * pop), Color(1, 0.87, 0.4))
+			if _why:
+				_centered(Vector2(w / 2, h * 0.33 + 34), _why, int(minf(22.0, w / 20.0)), Color.WHITE)
 
 	## Who has the hill, and the way there while it is out of view.
 	func _hill(w: float) -> void:
@@ -361,6 +380,12 @@ class Hud extends Control:
 	func _label(at: Vector2, text: String, fs: int, color: Color) -> void:
 		draw_string_outline(_font, at, text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, maxi(4, fs / 6), Color(0.05, 0.03, 0.08))
 		draw_string(_font, at, text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, color)
+
+	## As much of a name as there is room for.
+	func _fitted(text: String, fs: int, room: float) -> String:
+		while text.length() > 1 and _font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x > room:
+			text = text.left(-1)
+		return text
 
 	func _centered(at: Vector2, text: String, fs: int, color: Color) -> void:
 		var tw := _font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x

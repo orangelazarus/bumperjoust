@@ -3,9 +3,9 @@ extends Node3D
 ## Runs the simulation and the rounds. Call step() directly to run it without
 ## a display (see tests/).
 
-signal message(text: String, seconds: float)
+signal message(text: String, seconds: float, why: String)
 signal shake(pos: Vector2, amount: float)
-signal match_finished(winner: Car)
+signal match_finished(awards: Array)  ## See Awards.give().
 signal obstacles_changed
 signal effect(kind: String, args: Array)
 signal clashed(car: Car, what: String)  ## Its strike was blocked: "locked", then "cancelled" or "thrown".
@@ -24,6 +24,7 @@ var phase := Phase.COUNTDOWN
 var timer := 0.0
 var clock := ROUND_TIME
 var round_no := 0
+var starts := PackedInt32Array() ## Per car: which start it has this round.
 var endless := false         ## Menu backdrop: never declare a match winner.
 var sfx: Sfx
 var online := false          ## A NetSession calls step(); no freeze frames.
@@ -33,7 +34,8 @@ var _hitstop := 0.0
 var _toughness := 1.0
 var _count := 0
 var haywire := true          ## Broken cars drive themselves.
-var _stalemate := 0.0
+var _broken := false         ## Every car left is a wreck.
+var _last_call := false      ## Players have been told what decides the round.
 var _late: Array[Dictionary] = []  ## Strikes waiting for a remote player's block.
 var _clashes: Array[Dictionary] = [] ## Blocks that the attacker can still cancel.
 
@@ -55,20 +57,16 @@ func start_round() -> void:
 	round_no += 1
 	_toughness = Rules.MELEE_TOUGHNESS if cars.size() > 2 else 1.0
 	map.scatter(rng)
+	_choose_starts()
 	obstacles_changed.emit()
-	var n := cars.size()
-	for i in n:
-		var p := map.spawn(i, n)
-		cars[i].reset(p, (-p).angle())
-		cars[i].held = 0.0
-		if cars[i].driver is PlayerDriver:
-			(cars[i].driver as PlayerDriver).reset()
+	_to_starts()
 	phase = Phase.COUNTDOWN
 	timer = 3.0
 	_count = 4
 	# Big arenas take longer to cross.
 	clock = ROUND_TIME * clampf(map.half_x / 30.0, 1.0, 1.5)
-	_stalemate = 0.0
+	_broken = false
+	_last_call = false
 	_hitstop = 0.0
 	_late.clear()
 	_clashes.clear()
@@ -122,6 +120,7 @@ func step(dt: float) -> void:
 	for car in cars:
 		car.sync_visuals(dt)
 	if phase == Phase.FIGHT:
+		_watch(dt)
 		if map.has_hill():
 			_check_hill(dt)
 		else:
@@ -148,9 +147,11 @@ func _move(car: Car, dt: float) -> void:
 	var had := car.jumps
 	car.integrate(dt)
 	if car.guard >= Rules.GUARD_TIME:
+		car.tally("wasted")  # Taken back if it stops something.
 		_play("guard", car.pos, 0.35)
 	if car.jumps < had:
 		_play("jump", car.pos, 0.6)
+		car.tally("jumps")
 	_walls(car)
 	_obstacles(car)
 	_solids(car)
@@ -176,23 +177,46 @@ func _pickups(dt: float) -> void:
 				else:
 					car.jumps += 1
 				k.wait = Rules.PICKUP_RESPAWN
+				car.tally("pickups")
 				_play("pickup", k.pos, 0.6)
 				_popup(_over(car), "+1 BLOCK" if k.block else "+1 JUMP", Color(0.45, 0.8, 1.0) if k.block else Color(0.5, 1.0, 0.6), 0.9)
 				break
 
 
-## Client side of start_round(): the host has chosen the layout.
-func follow_round(number: int, obstacles: Array[ArenaMap.Obstacle], pickups: Array[ArenaMap.Pickup]) -> void:
+## Drawn at random for a match. Then everybody moves on one start, clockwise seen
+## from above, each round, so nobody keeps the best or the worst one.
+func _choose_starts() -> void:
+	var n := cars.size()
+	if starts.size() != n:
+		starts = PackedInt32Array(range(n))
+		for i in range(n - 1, 0, -1):
+			var j := rng.randi_range(0, i)
+			var other := starts[i]
+			starts[i] = starts[j]
+			starts[j] = other
+		return
+	for i in n:
+		starts[i] = (starts[i] + 1) % n
+
+
+func _to_starts() -> void:
+	for i in cars.size():
+		var p := map.spawn(starts[i], cars.size())
+		cars[i].reset(p, (-p).angle())
+		cars[i].held = 0.0
+		cars[i].points = 0.0
+		if cars[i].driver is PlayerDriver:
+			(cars[i].driver as PlayerDriver).reset()
+
+
+## Client side of start_round(): the host has chosen the layout and the starts.
+func follow_round(number: int, obstacles: Array[ArenaMap.Obstacle], pickups: Array[ArenaMap.Pickup], p_starts: PackedInt32Array) -> void:
 	round_no = number
+	starts = p_starts
 	map.obstacles = obstacles
 	map.pickups = pickups
 	obstacles_changed.emit()
-	for i in cars.size():
-		var p := map.spawn(i, cars.size())
-		cars[i].reset(p, (-p).angle())
-		cars[i].held = 0.0
-		if cars[i].driver is PlayerDriver:
-			(cars[i].driver as PlayerDriver).reset()
+	_to_starts()
 	phase = Phase.COUNTDOWN
 	timer = 3.0
 
@@ -212,6 +236,8 @@ func _walls(car: Car) -> void:
 				if into > 3.0:
 					_play("thud", car.pos, into / 25.0)
 					_jolt(car, n, into)
+				if into > 6.0:
+					car.tally("crashes")
 
 
 func _obstacles(car: Car) -> void:
@@ -230,6 +256,7 @@ func _obstacles(car: Car) -> void:
 			if car.vel.length() < Rules.BUMPER_SLIDE:
 				car.vel = (car.vel.normalized() if car.vel.length() > 0.5 else out) * Rules.BUMPER_SLIDE
 			_play("boing", o.pos, 1.0)
+			car.tally("bounces")
 			continue
 		car.pos = o.pos + out * reach
 		var into := -car.vel.dot(out)
@@ -242,6 +269,7 @@ func _obstacles(car: Car) -> void:
 		if o.kind == ArenaMap.Kind.BUMPER and into > 1.0:
 			car.vel += out * maxf(0.0, Rules.BUMPER_KICK - car.vel.dot(out))
 			_play("boing", o.pos, 0.6)
+			car.tally("bounces")
 			_jolt(car, -out, 12.0)
 		elif into > 3.0:
 			_play("thud", car.pos, into / 25.0)
@@ -361,6 +389,9 @@ func _apply_strike(a: Car, b: Car, dir3: Vector3, closing: float, offset: float,
 	var ran_into := brought < Rules.GUARD_FAIR and b.guard > 0.0
 	if held.share > 0.0:
 		_fx("guarded", [cars.find(b), held.perfect])
+		b.tally("wasted", -1.0)
+		if held.share >= Rules.BLOCK_WINS:
+			b.tally("blocked")
 	if held.perfect:
 		# Only what the attacker brought goes back, not the blocker's own speed.
 		dmg.rider *= brought
@@ -371,8 +402,19 @@ func _apply_strike(a: Car, b: Car, dir3: Vector3, closing: float, offset: float,
 	dmg.car *= 1.0 - held.share
 	var was_alive := b.alive()
 	var was_wrecked := b.wrecked()
-	b.hurt_rider(dmg.rider)
-	b.hurt_car(dmg.car)
+	var before := a.points
+	_hurt(a, b, dmg.rider, dmg.car)
+	var did := a.points - before - (0.0 if b.alive() else Rules.KNOCKOUT_POINTS)
+	a.tally("hits")
+	a.stats.best_hit = maxf(a.stats.get("best_hit", 0.0), did)
+	if dmg.clean:
+		a.tally("clean")
+	if dmg.face:
+		a.tally("face")
+	if dir.normalized().dot(b.forward()) > 0.7:
+		a.tally("behind")
+	if fall > 6.0 and dir3.y < -0.25:
+		a.tally("above")
 	a.lance_cooldown = Rules.STRIKE_COOLDOWN
 	a.since_contact = 0.0
 	b.since_contact = 0.0
@@ -425,8 +467,11 @@ func _clash(a: Car, b: Car, dir: Vector2, closing: float, back: Dictionary) -> v
 	a.vel = shared
 	b.vel = shared
 	a.clash = Rules.CLASH_TIME
+	a.clash_early = Rules.CLASH_EARLY
 	if a.driver is RemoteDriver:
-		a.clash += Rules.LATE_GUARD  # Their block may be on its way.
+		# They see it later, and their block takes a while to get here.
+		a.clash += Rules.LATE_GUARD
+		a.clash_early += Rules.LATE_GUARD
 	b.lance_cooldown = maxf(b.lance_cooldown, a.clash)  # Locked too.
 	_clashes.append({"a": a, "b": b, "dir": dir, "closing": closing, "back": back, "spark": 0.0})
 	if a.blocks > 0 and a.guard_wait < a.clash:
@@ -460,14 +505,15 @@ func _settle_clashes(dt: float) -> void:
 			_throw_off(b, s.dir)
 			_fx("cue", [cars.find(a), 0.0])
 			clashed.emit(a, "cancelled")
+			a.tally("cancels")
+			a.tally("wasted", -1.0)
 		elif a.clash <= 0.0:
 			_clashes.erase(s)
 			_throw_off(a, -s.dir)
 			clashed.emit(a, "thrown")
 			if not s.back.is_empty():
 				var was_wrecked := a.wrecked()
-				a.hurt_rider(s.back.rider)
-				a.hurt_car(s.back.car)
+				_hurt(b, a, s.back.rider, s.back.car)
 				_popup(_over(a), "%d back!" % roundi(maxf(s.back.rider, s.back.car)), b.color.lightened(0.55), 1.3)
 				_after_damage(a, true, was_wrecked, -s.dir, s.closing)
 
@@ -536,13 +582,14 @@ func _bump(a: Car, b: Car) -> void:
 	_shake(at, power * 0.8)
 	_hitstop = maxf(_hitstop, power * 0.06)
 	_sparks(Vector3(at.x, a.y + 0.5, at.y), int(8 + 20 * power))
-	for pair: Array in [[a, dmg.x, -n], [b, dmg.y, n]]:
+	for pair: Array in [[a, dmg.x, -n, b], [b, dmg.y, n, a]]:
 		var car: Car = pair[0]
 		var amount: float = pair[1]
 		var was_alive := car.alive()
 		var was_wrecked := car.wrecked()
 		if was_alive:
-			car.hurt_car(amount, true)
+			_hurt(pair[3], car, 0.0, amount, true)
+			(pair[3] as Car).tally("ram", amount)
 			if amount >= 3.0:
 				_popup(_over(car), "%d ram" % roundi(amount), Color(1, 0.5, 0.3), 0.9)
 			_after_damage(car, was_alive, was_wrecked, pair[2], closing)
@@ -567,7 +614,8 @@ func _stomp(top: Car, under: Car) -> void:
 	_play("crunch", under.pos, speed / 25.0)
 	_sparks(Vector3(under.pos.x, under.y + 1.2, under.pos.y), int(8 + speed))
 	var was_wrecked := under.wrecked()
-	under.hurt_car(amount, true)
+	_hurt(top, under, 0.0, amount, true)
+	top.tally("above")
 	_popup(_over(under), "STOMP! %d" % roundi(amount), Color(1, 0.6, 0.3), 1.2)
 	_after_damage(under, true, was_wrecked, -away.normalized(), speed)
 
@@ -575,6 +623,26 @@ func _stomp(top: Car, under: Car) -> void:
 ## Where text about a car appears.
 func _over(car: Car) -> Vector3:
 	return Vector3(car.pos.x, car.y + 2.6, car.pos.y)
+
+
+## Damage, and the points for it: only for what there was left to take.
+func _hurt(by: Car, car: Car, to_rider: float, to_car: float, spill := false) -> void:
+	var had := car.rider_hp + car.car_hp
+	var was_alive := car.alive()
+	car.hurt_rider(to_rider)
+	car.hurt_car(to_car, spill)
+	var did := had - car.rider_hp - car.car_hp
+	car.tally("taken", did)
+	by.tally("dealt", did)
+	if was_alive and not car.alive():
+		by.tally("knockouts")
+	if not by.alive():
+		return
+	by.points += did
+	if was_alive and not car.alive():
+		by.points += Rules.KNOCKOUT_POINTS
+		if not map.has_hill():
+			_popup(_over(by), "KNOCKOUT! +%d" % roundi(Rules.KNOCKOUT_POINTS), Color(1, 0.87, 0.4), 1.5)
 
 
 func _after_damage(car: Car, was_alive: bool, was_wrecked: bool, dir: Vector2, speed: float) -> void:
@@ -587,7 +655,24 @@ func _after_damage(car: Car, was_alive: bool, was_wrecked: bool, dir: Vector2, s
 		_play("wreck", car.pos, 1.0)
 
 
-func _check_round(dt: float) -> void:
+## How everybody spends their time, for the awards.
+func _watch(dt: float) -> void:
+	for car in cars:
+		if not car.alive():
+			continue
+		car.tally("seated", dt)
+		if car.wrecked():
+			continue
+		car.tally("metres", car.vel.length() * dt)
+		var near: Car
+		for c in cars:
+			if c != car and c.alive() and (near == null or c.pos.distance_to(car.pos) < near.pos.distance_to(car.pos)):
+				near = c
+		if near and car.vel.dot((near.pos - car.pos).normalized()) < -5.0:
+			car.tally("fled", dt)
+
+
+func _check_round(_dt: float) -> void:
 	var standing: Array[Car] = []
 	var all_wrecked := true
 	for c in cars:
@@ -596,14 +681,39 @@ func _check_round(dt: float) -> void:
 			if not c.wrecked():
 				all_wrecked = false
 	if standing.size() <= 1:
-		_end_round(standing[0] if standing.size() == 1 else null, "")
+		_end_round(standing[0] if standing.size() == 1 else null, "", "Last one seated" if standing.size() == 1 else "Nobody left in their seat")
 		return
-	# Nobody is in control any more: a last bit of chaos, then the judges decide.
-	_stalemate = _stalemate + dt if all_wrecked else 0.0
-	if _stalemate > Rules.WRECKED_TIME or clock <= 0.0:
-		standing.sort_custom(func(x: Car, y: Car) -> bool: return x.rider_hp > y.rider_hp)
-		var tie := standing[0].rider_hp - standing[1].rider_hp < 0.5
-		_end_round(null if tie else standing[0], "TIME! " if clock <= 0.0 else "ALL WRECKED! ")
+	# Nobody is in control any more: a last bit of chaos, then points decide.
+	if all_wrecked and not _broken:
+		_broken = true
+		if clock > Rules.WRECKED_TIME:
+			clock = Rules.WRECKED_TIME
+			_last_call = true
+			_say("EVERY CAR IS BROKEN", 2.5, "%d seconds left, then most points wins" % roundi(clock))
+	_call_time("Most points wins when time runs out")
+	if clock <= 0.0:
+		var order := by_points()
+		var gap := order[0].points - order[1].points
+		var tie := gap < 0.5
+		var why := "Most points: %d to %d" % [roundi(order[0].points), roundi(order[1].points)]
+		if tie and absf(order[0].rider_hp - order[1].rider_hp) >= 0.5:
+			tie = false
+			why = "Level on points, healthier rider"
+		_end_round(null if tie else order[0], "TIME! ", "Level on points and health" if tie else why)
+
+
+## Whoever is still seated, best first: by points, or if level by the rider's health.
+func by_points() -> Array[Car]:
+	var order := cars.filter(func(c: Car) -> bool: return c.alive())
+	order.sort_custom(func(x: Car, y: Car) -> bool:
+		return x.points > y.points if absf(x.points - y.points) >= 0.5 else x.rider_hp > y.rider_hp)
+	return order
+
+
+func _call_time(rule: String) -> void:
+	if not _last_call and clock > 0.0 and clock <= Rules.LAST_CALL:
+		_last_call = true
+		_say("%d SECONDS LEFT" % roundi(Rules.LAST_CALL), 2.5, rule)
 
 
 # --- King of the hill ---------------------------------------------------------
@@ -633,13 +743,16 @@ func _check_hill(dt: float) -> void:
 	var up := on_hill()
 	if up.size() == 1:
 		up[0].held += dt
+		up[0].tally("hill", dt)
 		if up[0].held >= hold_time():
-			_end_round(up[0], "")
+			_end_round(up[0], "", "%d seconds alone on the hill" % roundi(hold_time()))
 			return
+	_call_time("Longest on the hill wins when time runs out")
 	if clock <= 0.0:
 		var order := cars.duplicate()
 		order.sort_custom(func(x: Car, y: Car) -> bool: return x.held > y.held)
-		_end_round(null if order[0].held - order[1].held < 0.05 else order[0], "TIME! ")
+		var tie: bool = order[0].held - order[1].held < 0.05
+		_end_round(null if tie else order[0], "TIME! ", "Level on the hill" if tie else "Longest on the hill: %.1f s to %.1f s" % [order[0].held, order[1].held])
 
 
 ## A fresh car at whichever start is furthest from everybody else.
@@ -663,11 +776,11 @@ func _bring_back(car: Car) -> void:
 	_play("pickup", best, 0.8)
 
 
-func _end_round(winner: Car, prefix: String) -> void:
+func _end_round(winner: Car, prefix: String, why: String) -> void:
 	phase = Phase.ROUND_END
 	timer = 3.5
 	if winner == null:
-		_say(prefix + "DRAW", 3.0)
+		_say(prefix + "DRAW", 3.0, why)
 		return
 	var i := cars.find(winner)
 	var plural := "" if winner.display_name == "YOU" else "S"
@@ -675,10 +788,10 @@ func _end_round(winner: Car, prefix: String) -> void:
 	_play("cheer")
 	if scores[i] >= WINS_NEEDED and not endless:
 		phase = Phase.MATCH_END
-		_say(prefix + "%s WIN%s THE MATCH" % [winner.display_name, plural], 9999.0)
-		_fx("won", [i])
+		_say(prefix + "%s WIN%s THE MATCH" % [winner.display_name, plural], 9999.0, why)
+		_fx("won", [Awards.give(cars)])
 	else:
-		_say(prefix + "%s TAKE%s THE ROUND" % [winner.display_name, plural], 3.0)
+		_say(prefix + "%s TAKE%s THE ROUND" % [winner.display_name, plural], 3.0, why)
 
 
 # --- Effects ------------------------------------------------------------------
@@ -703,7 +816,7 @@ func show_effect(kind: String, args: Array) -> void:
 		"shake":
 			shake.emit(args[0], args[1])
 		"say":
-			message.emit(args[0], args[1])
+			message.emit(args[0], args[1], args[2])
 		"jolt":
 			cars[args[0]].jolt(args[1], args[2])
 		"guarded":
@@ -723,7 +836,7 @@ func show_effect(kind: String, args: Array) -> void:
 			if car.driver is PlayerDriver:
 				(car.driver as PlayerDriver).fresh_start(args[1])
 		"won":
-			match_finished.emit(cars[args[0]])
+			match_finished.emit(args[0])
 
 
 func _play(sound: String, at := Vector2.INF, power := 1.0) -> void:
@@ -742,8 +855,8 @@ func _shake(at: Vector2, amount: float) -> void:
 	_fx("shake", [at, amount])
 
 
-func _say(text: String, seconds: float) -> void:
-	_fx("say", [text, seconds])
+func _say(text: String, seconds: float, why := "") -> void:
+	_fx("say", [text, seconds, why])
 
 
 func _jolt(car: Car, dir: Vector2, strength: float) -> void:

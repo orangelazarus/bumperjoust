@@ -19,6 +19,8 @@ var _resume: Button
 var _again: Button
 var _menu_button: Button
 var _status: Label
+var _awards: GridContainer
+var _sliders: Control
 var _pause_touch: Button
 var _portal: Object           ## Portal in a browser, PoolDooks in a download.
 var _join: Control
@@ -186,6 +188,8 @@ func _end_download(text: String) -> void:
 		_join_status.text = text + "."
 		return
 	_pause_title.text = text.to_upper()
+	_awards.visible = game.phase == JoustMatch.Phase.MATCH_END and _awards.get_child_count() > 0
+	_sliders.visible = not _awards.visible
 	_resume.visible = false
 	_again.visible = false
 	_menu_button.visible = true
@@ -371,35 +375,78 @@ func _set_paused(on: bool) -> void:
 	_again.visible = _mode != "online"
 	_menu_button.visible = _mode != "online" or _playing_download()
 	_resume.visible = true
+	_awards.visible = false
+	_sliders.visible = true
 	if on:
 		_resume.grab_focus()
 
 
-func _on_finished(_winner: Car) -> void:
+func _on_finished(awards: Array) -> void:
 	var finished := game
-	if _mode == "online":
-		if _net.is_host:
-			await get_tree().create_timer(4.0).timeout
-			if game == finished:
-				var scores := {}
-				for i in game.scores.size():
-					scores[_net.players[i].id] = game.scores[i]
-				_portal.post({"type": "result", "scores": scores})
-		elif _playing_download():
-			# The host reports the score and goes; don't wait to be told.
-			await get_tree().create_timer(3.0).timeout
-			if game == finished:
-				_end_download("Good joust")
-		return
 	await get_tree().create_timer(2.5).timeout
 	if game != finished:
 		return
+	_show_awards(awards)
+	if _mode != "online":
+		_again.visible = true
+		_menu_button.visible = true
+		_again.grab_focus()
+		return
+	# Time to read them, before the page moves on to the result.
+	if _net.is_host:
+		await get_tree().create_timer(8.0).timeout
+		if game == finished:
+			var scores := {}
+			for i in game.scores.size():
+				scores[_net.players[i].id] = game.scores[i]
+			_portal.post({"type": "result", "scores": scores})
+	elif _playing_download():
+		# The host reports the score and goes; don't wait to be told.
+		await get_tree().create_timer(7.0).timeout
+		if game == finished:
+			_end_download("Good joust")
+
+
+## What everybody did best, or worst, on a card each.
+func _show_awards(awards: Array) -> void:
+	for old in _awards.get_children():
+		_awards.remove_child(old)
+		old.queue_free()
+	_awards.columns = game.cars.size() if get_viewport().get_visible_rect().size.x >= 250 * game.cars.size() else 2
+	for i in game.cars.size():
+		var car := game.cars[i]
+		var card := PanelContainer.new()
+		var look := StyleBoxFlat.new()
+		look.bg_color = Color(0.09, 0.06, 0.16, 0.94)
+		look.border_color = car.color
+		look.border_width_top = 5
+		look.set_corner_radius_all(6)
+		look.set_content_margin_all(12)
+		card.add_theme_stylebox_override("panel", look)
+		card.custom_minimum_size.x = 232
+		var lines := VBoxContainer.new()
+		lines.add_child(_text(car.display_name, 22, car.color.lightened(0.45)))
+		lines.add_child(_text("%d round%s" % [game.scores[i], "" if game.scores[i] == 1 else "s"], 15, Color(0.8, 0.78, 0.92)))
+		for a: Variant in awards:
+			if a is Array and a.size() == 3 and a[0] is int and a[0] == i:
+				lines.add_child(_gap(4))
+				lines.add_child(_text(str(a[1]), 18, Color(1, 0.82, 0.35)))
+				lines.add_child(_text(str(a[2]), 15, Color.WHITE))
+		card.add_child(lines)
+		_awards.add_child(card)
 	_pause_title.text = "GOOD JOUST"
+	var best := game.scores.find(JoustMatch.WINS_NEEDED)
+	if best >= 0:
+		var who := game.cars[best].display_name
+		_pause_title.text = "%s WIN%s THE MATCH" % [who.to_upper(), "" if who == "YOU" else "S"]
+	for v: PlayerView in _views.get_children():
+		v.clear_message()
+	_awards.visible = true
+	_sliders.visible = false
 	_resume.visible = false
-	_again.visible = true
-	_menu_button.visible = true
+	_again.visible = false
+	_menu_button.visible = false
 	_pause.visible = true
-	_again.grab_focus()
 
 
 # --- UI -----------------------------------------------------------------------
@@ -484,9 +531,15 @@ func _build_pause() -> Control:
 	var box: VBoxContainer = root.find_child("box", true, false)
 	_pause_title = _text("PAUSED", 56, Color(1, 0.82, 0.35))
 	box.add_child(_pause_title)
+	_awards = GridContainer.new()
+	_awards.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	_awards.add_theme_constant_override("h_separation", 14)
+	_awards.add_theme_constant_override("v_separation", 14)
+	box.add_child(_awards)
 	_resume = _button("resume", "Resume", func() -> void: _set_paused(false))
 	box.add_child(_resume)
-	box.add_child(_look_sliders())
+	_sliders = _look_sliders()
+	box.add_child(_sliders)
 	_again = _button("again", "Restart match", func() -> void: start(_mode))
 	box.add_child(_again)
 	_menu_button = _button("menu", "Main menu", func() -> void:

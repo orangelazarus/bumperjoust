@@ -37,11 +37,14 @@ var lance_cooldown := 0.0
 var guard := 0.0             ## Seconds the guard stays up; 0 = down.
 var guard_wait := 0.0        ## Seconds until it can go up again.
 var clash := 0.0             ## My strike was just blocked: seconds left to cancel that.
+var clash_early := 0.0       ## Seconds left of that in which a press to block is ignored.
 var cue := 0.0               ## Looks only: seconds left of telling the player to block back.
 var lance_blocked := false   ## Someone is inside the lance's reach.
 var car_hp := Rules.MAX_HP
 var rider_hp := Rules.MAX_HP
 var since_contact := 99.0
+var points := 0.0            ## Damage dealt this round, and knockouts. Decides it when time runs out.
+var stats := {}              ## Counted over the whole match, for Awards. Only right on the host.
 var held := 0.0              ## King of the hill: seconds held this round...
 var back := 0.0              ## ...and seconds until a fresh start, 0 = none due.
 
@@ -104,6 +107,10 @@ func lance_dir3() -> Vector3:
 	return Vector3(flat.x, sin(lance_pitch), flat.y)
 
 
+func tally(what: String, amount := 1.0) -> void:
+	stats[what] = stats.get(what, 0.0) + amount
+
+
 func lance_origin() -> Vector3:
 	return Vector3(pos.x, y + LANCE_HEIGHT, pos.y)
 
@@ -112,7 +119,7 @@ func vel3() -> Vector3:
 	return Vector3(vel.x, vy, vel.y)
 
 
-## `held` is not touched: it outlives a fresh start.
+## `held` and `points` are not touched: they outlive a fresh start.
 func reset(p_pos: Vector2, p_heading: float) -> void:
 	back = 0.0
 	pos = p_pos
@@ -127,6 +134,7 @@ func reset(p_pos: Vector2, p_heading: float) -> void:
 	guard = 0.0
 	guard_wait = 0.0
 	clash = 0.0
+	clash_early = 0.0
 	cue = 0.0
 	_flash = 0.0
 	_jump_wait = 0.0
@@ -174,7 +182,8 @@ func integrate(dt: float) -> void:
 
 	guard = maxf(0.0, guard - dt)
 	guard_wait = maxf(0.0, guard_wait - dt)
-	if block and blocks > 0 and guard_wait <= 0.0 and alive():
+	clash_early = maxf(0.0, clash_early - dt)
+	if block and blocks > 0 and guard_wait <= 0.0 and clash_early <= 0.0 and alive():
 		blocks -= 1
 		guard = Rules.GUARD_TIME
 		guard_wait = Rules.GUARD_WAIT
@@ -342,12 +351,12 @@ func ease_from(old_pos: Vector2, old_heading: float, old_y: float) -> void:
 		_drift_y = 0.0
 
 
-const PACKED := 23
+const PACKED := 24
 
 func pack() -> PackedFloat32Array:
 	return PackedFloat32Array([pos.x, pos.y, vel.x, vel.y, heading, yaw_vel, lance_angle,
 		lance_cooldown, car_hp, rider_hp, throttle, steer, aim,
-		y, vy, lance_pitch, aim_pitch, jumps, guard, guard_wait, blocks, held, back])
+		y, vy, lance_pitch, aim_pitch, jumps, guard, guard_wait, blocks, held, back, points])
 
 
 func unpack(f: PackedFloat32Array, at: int) -> void:
@@ -372,6 +381,7 @@ func unpack(f: PackedFloat32Array, at: int) -> void:
 	blocks = int(f[at + 20])
 	held = f[at + 21]
 	back = f[at + 22]
+	points = f[at + 23]
 	grounded = vy <= 0.0 and y <= map.ground(pos, y) + 0.02
 	jump = false
 	_jump_wait = 0.0
