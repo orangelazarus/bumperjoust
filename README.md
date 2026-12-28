@@ -12,16 +12,18 @@ Bumper cars with lances. Made with Godot 4.8 (standard build, no C#). No externa
 
 - **Rider** health at zero: you are unseated and out. **Car** health at zero: you cannot drive, but you can still aim.
 - Lance damage depends on closing speed *along the lance*, whoever is moving. The faster you charge a parked wreck's lance, the more it hurts you.
-- A broken car goes haywire: it bolts, spins, reverses and hops on its own, with or without its rider, and rams whatever is in the way. The rider can only aim and block. If every car left is broken, the judges decide after 15 seconds.
+- A broken car goes haywire: it bolts, spins, reverses and hops on its own, with or without its rider, and rams whatever is in the way. The rider can only aim and block. If every car left is broken, the round has 15 seconds left.
 - A wreck is the underdog: its lance swings about half as fast and does 75% damage. Circle around it and strike from the side.
 - Lance line through the rider: a clean hit, mostly rider damage. Off-centre or low: a glance, mostly car damage.
 - **In the face:** tilt the lance up a little and hit the helmet for 40% more. A little too much and it goes over their head.
 - **Jump** over a lance, a tyre stack or a whole car. Each jump costs a point. You start a round with one and can hold three; green arrows give one each and come back after a few seconds. In the air you cannot accelerate or turn much.
 - **Block** just before a lance lands. Each block costs a point, hit or miss: you start a round with one (the main menu can change that, and the same for jumps), can hold three, and blue shields out in the open give one each. The guard faces where your lance points: well off, it stops 15%; on target, 85%. On target *and* raised in the last 0.15 s is a **perfect block**, and the attacker takes all of it instead. A block that stops at least half also throws the attacker off like a pinball bumper. It is up for 0.3 s, a miss leaves you open for about a second, and your own lance cannot strike meanwhile. It only works against speed the *attacker* brings: drive into a lance that is standing still and it does nothing, and a perfect block never sends your own speed back. Rams and stomps go straight through. A wreck blocks half as much and never perfectly. You cannot tilt up far enough to fully stop a steep stab from above.
-- **Cancel a block**: when your strike is blocked, the lances lock for 0.35 s. Block back in that moment (it costs a block) and nothing comes back at you: the blocker loses their shield, is thrown off instead, and cannot strike for 0.8 s. A cancel cannot itself be cancelled.
+- **Cancel a block**: when your strike is blocked, the lances lock for 0.35 s. Block back in that moment, but not in the first 0.1 s (nobody reacts that fast, so an earlier press does nothing and costs nothing). It costs a block, and nothing comes back at you: the blocker loses their shield, is thrown off instead, and cannot strike for 0.8 s. A cancel cannot itself be cancelled.
 - **From above:** drive or jump off a deck with the lance pointing down. Falling is speed like any other, so the further you fall, the harder it hits. Landing on a car stomps it, too.
 - Rams damage cars, mainly the one being hit. Ramming a wreck partly hurts its rider.
-- First to 3 rounds. If everyone is wrecked, or time runs out, the healthiest rider wins.
+- Who starts where is drawn at random for each match. After every round, everybody moves on one start clockwise; in a duel you swap ends.
+- First to 3 rounds. The last one seated wins the round. If time runs out first, whoever is still seated with the most **points** wins: one for each point of damage you did, to riders and cars, and 50 for a knockout. If that is level, the healthier rider wins. The points are beside the names at the top, in gold for the leader (in King of the hill, the seconds held).
+- When the match is over, everybody gets one or two awards for what they did most, or least, over all its rounds (`scripts/awards.gd`).
 
 ## King of the hill
 

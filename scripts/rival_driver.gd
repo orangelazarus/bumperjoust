@@ -430,9 +430,11 @@ func _defend(car: Car, dt: float) -> void:
 		_clashed = false
 	elif not _clashed:
 		_clashed = true
+		if not _press_jump:
+			_press_in = -1.0  # Whatever I had in mind, this changes it.
 		if car.blocks > 0 and randf() < level.cancel:
 			_press_jump = false
-			_press_in = maxf(0.0, limits.react * 0.7 + randfn(0.0, limits.timing))
+			_press_in = maxf(Rules.CLASH_EARLY + 0.02, limits.react * 0.7 + randfn(0.0, limits.timing))
 	if _threat:
 		for s in _views:
 			if s.car == _threat and s.ready and s.at.distance_to(car.pos) < 16.0:

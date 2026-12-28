@@ -10,6 +10,7 @@ func _initialize() -> void:
 	var parts := OS.get_cmdline_user_args()
 	if parts.is_empty() or "rules" in parts:
 		_test_rules()
+		_test_starts()
 		_test_wreck()
 		_test_haywire()
 		_test_ram()
@@ -91,6 +92,49 @@ func place(m: JoustMatch, gap: float, va: float, vb: float) -> void:
 func run(m: JoustMatch, seconds: float) -> void:
 	for i in int(seconds * 120):
 		m.step(1.0 / 120)
+
+
+func _test_starts() -> void:
+	print("start positions")
+	var moved_on := true
+	var clockwise := true
+	var facing := true
+	var shared := false
+	for n: int in [2, 3, 4]:
+		for s in 60:
+			var m := JoustMatch.new(ArenaMap.new(s % 4, 1, 0))
+			m.rng.seed = s
+			m.endless = true
+			for i in n:
+				m.add_car(Car.new("CPU%d" % i, Color.RED), Dummy.new())
+			m.start_round()
+			for r in 5:
+				var was: Array = m.cars.map(func(c: Car) -> Vector2: return c.pos)
+				m.start_round()
+				var spots := {}
+				for i in n:
+					var c := m.cars[i]
+					spots[m.starts[i]] = true
+					# On screen x runs right and y down, so a growing angle is clockwise.
+					var turn := wrapf(c.pos.angle() - was[i].angle(), 0.0, TAU)
+					clockwise = clockwise and turn > 0.1 and turn < PI + 0.1
+					moved_on = moved_on and c.pos.is_equal_approx(m.map.spawn(posmod(m.starts[i], n), n))
+					facing = facing and absf(angle_difference(c.heading, (-c.pos).angle())) < 0.01
+				shared = shared or spots.size() != n
+			m.free()
+	var drawn := {}
+	var four := JoustMatch.new(ArenaMap.flat())
+	four.rng.seed = 1
+	for i in 4:
+		four.add_car(Car.new("CPU%d" % i, Color.RED), Dummy.new())
+	for i in 4800:
+		four.starts.clear()
+		four._choose_starts()
+		drawn[str(four.starts)] = drawn.get(str(four.starts), 0) + 1
+	four.free()
+	check(drawn.size() == 24 and drawn.values().min() > 140 and drawn.values().max() < 260, "every order is as likely (%d to %d times, 200 expected)" % [drawn.values().min(), drawn.values().max()])
+	check(moved_on and clockwise, "each round everybody moves on one start, clockwise")
+	check(facing and not shared, "facing the middle, each with a start of their own")
 
 
 func _test_rules() -> void:
@@ -196,10 +240,81 @@ func _test_stalemate() -> void:
 	for c in m.cars:
 		c.car_hp = 0
 	m.cars[1].rider_hp = 40
+	m.cars[1].points = 60
+	var said := []
+	m.message.connect(func(text: String, _s: float, why: String) -> void: said.append([text, why]))
 	run(m, Rules.WRECKED_TIME - 1.0)
-	check(m.scores[0] == 0, "both wrecked: a while to settle it themselves")
+	check(m.scores == [0, 0] and said.size() == 1 and m.clock < 1.1, "both wrecked: a while to settle it themselves, and they are told %s" % [said])
 	run(m, 1.5)
-	check(m.scores[0] == 1, "both wrecked: healthier rider wins")
+	check(m.scores == [0, 1] and said[-1][1] == "Most points: 60 to 0", "then most points wins, not the healthier rider")
+	m.free()
+	for want: Array in [[30.0, 30.2, 80.0, 50.0, [1, 0], "level on points: healthier rider"], [30.0, 30.0, 80.0, 80.0, [0, 0], "level on both: a draw"], [30.0, 90.0, 80.0, 0.0, [1, 0], "points are no use to somebody unseated"]]:
+		m = duel()
+		place(m, 20, 0, 0)
+		for i in 2:
+			m.cars[i].points = want[i]
+			m.cars[i].rider_hp = want[2 + i]
+		m.clock = 0.05
+		run(m, 0.2)
+		check(m.scores == want[4], want[5])
+		m.free()
+	_test_points()
+	_test_awards()
+
+
+func _test_awards() -> void:
+	var m := duel()
+	var cars := m.cars
+	place(m, 6.6, 14, 0)
+	cars[1].lance_cooldown = 9.0
+	run(m, 0.6)
+	check(cars[0].stats.hits == 1 and cars[0].stats.best_hit > 5.0 and is_equal_approx(cars[0].stats.dealt, cars[1].stats.taken), "a hit is counted for both")
+	check(cars[0].stats.metres > 1.0 and cars[1].stats.seated > 0.3, "and so is what they do otherwise")
+	m.start_round()
+	check(cars[0].stats.hits == 1, "over the whole match")
+	cars[0].stats = {"knockouts": 3, "seated": 90.0, "metres": 700.0, "hits": 4, "clean": 1, "dealt": 300.0}
+	cars[1].stats = {"knockouts": 1, "seated": 90.0, "metres": 300.0, "hits": 4, "clean": 1, "dealt": 20.0}
+	var got := Awards.give(cars)
+	check([1, "MOST HARMLESS", "only 20 damage dealt"] in got and [0, "MOST DEADLY", "3 knockouts"] in got, "awards go to whoever stands out %s" % [got])
+	check(got.all(func(a: Array) -> bool: return a[1] != "MARKSMAN" and a[1] != "LONGEST LIFE"), "and nobody gets one for being level")
+	cars[0].stats = {}
+	cars[1].stats = {}
+	check(Awards.give(cars) == [[0, "GOOD SPORT", "showed up, held on"], [1, "GOOD SPORT", "showed up, held on"]], "nobody goes without")
+	m.scores[0] = JoustMatch.WINS_NEEDED - 1
+	var told := []
+	m.match_finished.connect(func(a: Array) -> void: told.append(a))
+	m._end_round(cars[0], "", "")
+	check(told.size() == 1 and told[0].size() == 2, "they are given when the match is won")
+	m.free()
+
+
+func _test_points() -> void:
+	var m := duel()
+	var a := m.cars[0]
+	var b := m.cars[1]
+	m._hurt(a, b, 30.0, 20.0)
+	check(a.points == 50.0 and b.points == 0.0, "a point for each point of damage, to rider or car")
+	m._hurt(a, b, 500.0, 0.0)
+	check(is_equal_approx(a.points, 50.0 + 70.0 + Rules.KNOCKOUT_POINTS), "nothing for overkill, and extra for a knockout")
+	m.start_round()
+	check(a.points == 0.0, "from nothing each round")
+	m.phase = JoustMatch.Phase.FIGHT
+	place(m, 6.6, 14, 0)
+	b.lance_cooldown = 9.0
+	run(m, 0.6)
+	check(a.points > 5.0 and is_equal_approx(a.points, 200.0 - b.rider_hp - b.car_hp) and is_equal_approx(b.points, 200.0 - a.rider_hp - a.car_hp), "a charge scores what it did (%.0f)" % a.points)
+	m.free()
+	m = duel()
+	m.cars[1].lance_cooldown = 9.0
+	m.cars[0].lance_cooldown = 9.0
+	place(m, 1.4, 0, 0)
+	m.cars[0].lance_cooldown = 9.0
+	m.cars[1].lance_cooldown = 9.0
+	m.cars[0].y = 4.0
+	m.cars[0].vy = -12.0
+	m.cars[0].grounded = false
+	run(m, 0.4)
+	check(m.cars[0].points > 0.0 and is_equal_approx(m.cars[0].points, 200.0 - m.cars[1].rider_hp - m.cars[1].car_hp), "so does a stomp (%.0f)" % m.cars[0].points)
 	m.free()
 
 
@@ -440,6 +555,9 @@ func _test_wreck_odds(level: int) -> void:
 		m.phase = JoustMatch.Phase.FIGHT
 		m.cars[0].car_hp = 60
 		m.cars[1].car_hp = 0
+		# What each has done to the other so far.
+		m.cars[0].points = 100
+		m.cars[1].points = 40
 		while m.phase == JoustMatch.Phase.FIGHT:
 			m.step(1.0 / 120)
 		hp_left += m.cars[0].rider_hp / n
@@ -524,7 +642,7 @@ func _test_rival() -> void:
 				soonest = minf(soonest, t)
 				break
 	check(pressed > 25, "can block back in time (%d of 40)" % pressed)
-	check(soonest > 0.02, "but not at once (%.2f s)" % soonest)
+	check(soonest > Rules.CLASH_EARLY, "but never too soon to count (%.2f s)" % soonest)
 	m.free()
 
 	# A crowded hill: it stays up there to stop their clock, and shoves.
@@ -875,6 +993,7 @@ func _test_net(delay: float, loss: float) -> void:
 	# How far a correction moves my own car, and how far off the drawn cars are.
 	var fix := [0.0, 0.0, 0]
 	var agree := [0, 0]
+	check(p.client.game.starts == p.host.game.starts and p.client.game.starts.size() == 2, "and starts where the host says")
 	p.run(90.0, func() -> void:
 		# A round can outlast this test: cut a long first one short.
 		if p.host.game.round_no == 1 and p.host.game.phase == JoustMatch.Phase.FIGHT and p.host.game.clock < 40.0:
@@ -889,6 +1008,7 @@ func _test_net(delay: float, loss: float) -> void:
 	print("  own car: average hidden correction %.2f m, largest %.2f m, ping shown %d ms, rounds %d" % [fix[0] / fix[2], fix[1], p.client.game.ping_ms, p.host.game.round_no])
 	check(fix[0] / fix[2] < 0.35, "own car runs smoothly")
 	check(p.host.game.round_no > 1 and agree[0] > agree[1] * 0.95, "rounds stay in step")
+	check(not [PackedInt32Array([0, 0]), PackedInt32Array([1]), PackedInt32Array([0, 2]), [0, 1], null].any(p.client._are_starts) and p.client._are_starts(PackedInt32Array([1, 0])), "nonsense starts are refused")
 	check(p.host.game.cars[1].rider_hp < 100 or p.host.game.scores != [0, 0], "fighting happens")
 	# Their own car breaks: the host drives it from now on.
 	fix[0] = 0.0
@@ -907,6 +1027,11 @@ func _test_net(delay: float, loss: float) -> void:
 		went[1] = p.host.game.cars[1].pos)
 	print("  own car broken: average hidden correction %.2f m over %.0f m" % [fix[0] / maxi(fix[2], 1), went[0]])
 	check(went[0] > 10.0 and fix[0] / maxi(fix[2], 1) < 0.5, "a broken car runs smoothly too")
+	var told := []
+	p.client.game.match_finished.connect(func(a: Array) -> void: told.append(a))
+	p.host.game._fx("won", [Awards.give(p.host.game.cars)])
+	p.run(1.0)
+	check(told.size() == 1 and told[0].size() >= 2 and told[0][0][1] is String, "the awards reach the client")
 	# Stop everything and let the last packets land: both sides must match.
 	for l in p.links:
 		l.loss = 0.0
@@ -1033,10 +1158,25 @@ func _test_clash() -> void:
 		run(m, 0.3)
 		check(m.cars[0].rider_hp == 100.0, "so they cannot hurt the canceller")
 		m.free()
-	for late: Array in [[Rules.CLASH_TIME + 0.05, 1, "too late"], [0.1, 0, "no blocks left"]]:
+	for late: Array in [[Rules.CLASH_TIME + 0.05, 1, "too late"], [0.15, 0, "no blocks left"], [0.0, 1, "pressed at once"], [Rules.CLASH_EARLY - 0.03, 1, "too soon to have seen it"]]:
 		var m := clash(0.08, late[0], late[1])
 		check(m.cars[0].vel.x < -Rules.BLOCK_KICK * 0.9 and m.cars[0].rider_hp < 100.0, "%s: no cancel" % late[2])
+		if late[0] < Rules.CLASH_EARLY:
+			check(m.cars[0].blocks == late[1], "and it costs nothing")
 		m.free()
+	var m2 := duel()
+	place(m2, 6.6, 14, 0)
+	m2.cars[1].lance_cooldown = 9.0
+	m2.cars[1].block = true
+	var since := -1.0
+	for i in 90:
+		var locked := m2.cars[0].clash > 0.0
+		if locked and m2._hitstop <= 0.0:
+			since += 1.0 / 120 if since >= 0.0 else 1.0
+			m2.cars[0].block = absf(since - 0.05) < 0.005 or absf(since - 0.2) < 0.005
+		m2.step(1.0 / 120)
+	check(m2.cars[1].vel.x > 0.0 and m2.cars[0].blocks == 0, "pressing again in time still cancels")
+	m2.free()
 	_test_starting_points()
 	_test_cue()
 	var w := clash(0.08, -1.0, 1, true)
@@ -1083,7 +1223,7 @@ func _test_recorder() -> void:
 		place(m, 6.6, 14, 0)
 		m.cars[1].lance_cooldown = 9.0
 		m.cars[1].block = true
-		var wait := 12
+		var wait := 32  # Steps, of which some pass in the freeze of the hit.
 		for i in 90:
 			m.step(1.0 / 120)
 			rec.sample()
@@ -1202,8 +1342,9 @@ func _test_net_blocks() -> void:
 	var missed := _remote_block(0.06, 0.05, -9.0)
 	check(missed[0] == 0 and missed[1] > 5, "no block, no mercy %s" % [missed])
 	for delay: float in [0.02, 0.06]:
-		check(_remote_cancel(delay, 0.05), "%d ms ping: blocking back 0.05 s after seeing the block cancels it" % (delay * 2000))
+		check(_remote_cancel(delay, 0.2), "%d ms ping: blocking back 0.2 s after seeing the block cancels it" % (delay * 2000))
 	check(not _remote_cancel(0.02, 0.5), "but not half a second after")
+	check(not _remote_cancel(0.02, 0.05), "nor sooner than anybody could react")
 
 
 ## A remote player strikes the host, who blocks; the player blocks back `wait`

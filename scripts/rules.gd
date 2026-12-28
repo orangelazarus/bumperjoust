@@ -12,7 +12,9 @@ const TURN_RATE := 2.5
 const WRECK_FRICTION := 5.0
 const HAYWIRE_POWER := 1.2   ## Engine of a broken car driving itself, against a healthy one.
 const HAYWIRE_HOP := 5.0      ## Speed of the odd hop.
-const WRECKED_TIME := 15.0   ## Nobody left with a working car: the judges step in after this.
+const WRECKED_TIME := 15.0   ## Nobody left with a working car: the round has this long left.
+const LAST_CALL := 15.0      ## Players are told what decides the round this long before time.
+const KNOCKOUT_POINTS := 50.0 ## For unseating somebody, on top of a point for each point of damage.
 const HURT_POWER_LOSS := 0.25 ## Engine power lost as the car nears zero.
 
 # --- Height ---
@@ -78,6 +80,7 @@ const GUARD_FAIR := 0.4      ## Works in full if the attacker brings this share 
 const WRECK_GUARD := 0.5     ## A wreck is a turret already: half as much, never perfect.
 const BLOCK_WINS := 0.5      ## A block that stops this share throws the attacker off...
 const CLASH_TIME := 0.35     ## ...unless they block back this soon after: then the blocker is thrown.
+const CLASH_EARLY := 0.1     ## A press sooner than this was made before they could know: it does nothing.
 const BLOCK_KICK := 13.0     ## Thrown off at least this fast, like off a pinball bumper.
 const LATE_GUARD := 0.08     ## Online: a remote player's block may arrive this late.
 
