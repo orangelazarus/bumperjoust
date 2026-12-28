@@ -274,15 +274,13 @@ func start(mode: String) -> void:
 	get_tree().paused = false
 
 
-## For comparing computer drivers: `-- --ai=old`, `-- --ai=rival`, or `-- --ai=blind`
-## to have one of those picked at random each match, without saying which.
+## For comparing computer drivers: `-- --ai=old` for the previous one, or `-- --ai=blind`
+## to have either picked at random each match, without saying which.
 func _cpu_driver(cars: int) -> AIDriver:
 	var args := OS.get_cmdline_user_args()
 	if game.cars.size() == 1:
 		_blind = randf() < 0.5
-	if "--ai=rival" in args or ("--ai=blind" in args and _blind):
-		return RivalDriver.new(Settings.skill, RivalDriver.STYLES.allround)
-	if "--ai=old" in args or "--ai=blind" in args:
+	if "--ai=old" in args or ("--ai=blind" in args and _blind):
 		return AIDriver.new(Settings.skill)
 	return RivalDriver.pick(Settings.skill, game.map, cars)
 

@@ -43,6 +43,7 @@ const DEFAULTS := {
 	"feint": 0.15,     ## Chance of checking a charge to draw out a block.
 	"glance": 0.3,     ## Chance of looking where it is going, not at them, while they are far.
 	"brawl": 3.0,
+	"contest": 0.0,    ## King of the hill: staying up there with others, which stops their clock.
 }
 
 ## Weights found by tools/ai/tune.py, at the middle difficulty.
@@ -54,6 +55,10 @@ const STYLES := {
 		"brawl": 7.446,
 	},
 }
+
+## How keen it is to stay up on a crowded hill ("contest"). From 3.2 it wins far
+## more, but by parking there and shoving, and rounds between such drivers drag on.
+const MOB := 2.8
 
 const SAMPLE := 0.016
 
@@ -102,12 +107,12 @@ var _press_jump := false
 var _unstick := 0.0
 
 
-## The computer driver for a match of this many cars. With a crowd on the hill the
-## plain driver still plays better.
-static func pick(difficulty: int, map: ArenaMap, cars: int) -> AIDriver:
+## The computer driver for a match of this many cars.
+static func pick(difficulty: int, map: ArenaMap, cars: int) -> RivalDriver:
+	var likes: Dictionary = STYLES.allround.duplicate()
 	if map.has_hill() and cars > 2:
-		return AIDriver.new(difficulty)
-	return RivalDriver.new(difficulty, STYLES.allround)
+		likes.contest = MOB
+	return RivalDriver.new(difficulty, likes)
 
 
 func _init(difficulty := 1, p_weights := {}) -> void:
@@ -292,6 +297,9 @@ func _decide(car: Car) -> void:
 	if car.map.has_hill() and not rival_up:
 		if 1.0 + weights.hill * (1.5 if on_hill else 1.0) + _whim() > best or _foe == null:
 			plan = Plan.HILL
+	elif rival_up and weights.contest > 0.0:
+		if weights.contest * (1.5 if on_hill else 1.0) + _whim() > best:
+			plan = Plan.HILL
 
 	if plan != was or plan == Plan.RUN_UP:
 		_feinted = randf() >= weights.feint
@@ -332,6 +340,9 @@ func _drive(car: Car, cars: Array[Car], dt: float) -> void:
 		return
 	mode = Mode.CHARGE
 	if plan == Plan.HILL or (_foe == null and car.map.has_hill()):
+		# With somebody else up there: shove them, but stay.
+		if _foe and weights.contest > 0.0 and _brawl(car, [car, target], dt):
+			return
 		_hold_hill(car, dt)
 		if mode == Mode.UNSTICK:
 			_unstick = 0.7

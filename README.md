@@ -61,7 +61,7 @@ Esc or Start pauses. With two players, a single gamepad goes to Player 2.
 - `scripts/joust_match.gd`: collisions, strikes, rounds. `scripts/car.gd`: driving and the car model.
 - `scripts/arena_map.gd`: arena sizes and random obstacles. `scripts/arena.gd` draws them.
 - `scripts/ai_driver.gd`, `scripts/player_driver.gd`: who controls a car.
-- `scripts/rival_driver.gd`: a computer driver with human limits (it sees late, aims loosely, mistimes). The usual opponent, except in King of the hill with three or more cars, where `ai_driver.gd` still does better. To compare them: `-- --ai=old`, `-- --ai=rival`, or `-- --ai=blind` for a random pick each match.
+- `scripts/rival_driver.gd`: a computer driver with human limits (it sees late, aims loosely, mistimes). The usual opponent; `ai_driver.gd` is the previous one, which it builds on. To compare them: `-- --ai=old`, or `-- --ai=blind` for a random pick each match.
 - `scripts/recorder.gd`: with `-- --record`, saves local matches to `user://recordings`. `tools/ai/measure.gd` describes how people played in them, and `tools/ai/tune.py` tunes the rival driver by simulation to win and to play like them.
 - `scripts/player_view.gd`: camera and HUD. `scripts/main.gd`: menus.
 
