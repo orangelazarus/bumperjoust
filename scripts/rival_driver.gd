@@ -102,13 +102,21 @@ var _press_jump := false
 var _unstick := 0.0
 
 
+## The computer driver for a match of this many cars. With a crowd on the hill the
+## plain driver still plays better.
+static func pick(difficulty: int, map: ArenaMap, cars: int) -> AIDriver:
+	if map.has_hill() and cars > 2:
+		return AIDriver.new(difficulty)
+	return RivalDriver.new(difficulty, STYLES.allround)
+
+
 func _init(difficulty := 1, p_weights := {}) -> void:
 	super(difficulty)
 	limits = LIMITS[difficulty]
 	weights = DEFAULTS.duplicate()
 	weights.merge(p_weights, true)
 	# What the inherited driving looks at.
-	level = {"gas": limits.gas, "runup": weights.runup, "brawl": weights.brawl}
+	level = {"gas": limits.gas, "runup": weights.runup, "brawl": weights.brawl, "cancel": LEVELS[difficulty].cancel}
 
 
 func think(car: Car, cars: Array[Car], dt: float) -> void:
@@ -159,6 +167,7 @@ func _start_over(car: Car) -> void:
 	mode = Mode.CHARGE
 	_decide_in = 0.0
 	_press_in = -1.0
+	_clashed = false
 	_unstick = 0.0
 	_stuck = 0.0
 	_brawled = 0.0
@@ -405,6 +414,14 @@ func _defend(car: Car, dt: float) -> void:
 				car.jump = true
 			else:
 				car.block = true
+	# My strike was blocked: sometimes I see it in time to block back.
+	if car.clash <= 0.0:
+		_clashed = false
+	elif not _clashed:
+		_clashed = true
+		if car.blocks > 0 and randf() < level.cancel:
+			_press_jump = false
+			_press_in = maxf(0.0, limits.react * 0.7 + randfn(0.0, limits.timing))
 	if _threat:
 		for s in _views:
 			if s.car == _threat and s.ready and s.at.distance_to(car.pos) < 16.0:

@@ -159,7 +159,7 @@ func _round_message() -> Array:
 
 func _hand_to_cpu(i: int) -> void:
 	if not game.cars[i].driver is AIDriver:
-		game.cars[i].driver = AIDriver.new(1)
+		game.cars[i].driver = RivalDriver.pick(1, game.map, game.cars.size())
 
 
 # --- Client -------------------------------------------------------------------

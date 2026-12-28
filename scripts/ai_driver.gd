@@ -7,11 +7,11 @@ enum Mode { CHARGE, RETREAT, UNSTICK }
 
 ## Per difficulty: lance wobble (radians), steering lead (0..1), run-up (metres),
 ## chance of jumping a lance, chance of blocking it otherwise, height aimed at (1.6 and up is the face),
-## seconds of shoving on the hill before leaving it for a run-up.
+## seconds of shoving on the hill before leaving it for a run-up, chance of cancelling a block.
 const LEVELS := [
-	{"wobble": 0.26, "lead": 0.2, "runup": 11.0, "gas": 0.8, "jump": 0.15, "block": 0.1, "height": 1.35, "brawl": 1.5},
-	{"wobble": 0.13, "lead": 0.7, "runup": 16.0, "gas": 1.0, "jump": 0.35, "block": 0.25, "height": 1.45, "brawl": 3.0},
-	{"wobble": 0.05, "lead": 1.0, "runup": 20.0, "gas": 1.0, "jump": 0.5, "block": 0.45, "height": 1.7, "brawl": 4.0},
+	{"wobble": 0.26, "lead": 0.2, "runup": 11.0, "gas": 0.8, "jump": 0.15, "block": 0.1, "height": 1.35, "brawl": 1.5, "cancel": 0.05},
+	{"wobble": 0.13, "lead": 0.7, "runup": 16.0, "gas": 1.0, "jump": 0.35, "block": 0.25, "height": 1.45, "brawl": 3.0, "cancel": 0.2},
+	{"wobble": 0.05, "lead": 1.0, "runup": 20.0, "gas": 1.0, "jump": 0.5, "block": 0.45, "height": 1.7, "brawl": 4.0, "cancel": 0.4},
 ]
 
 var level: Dictionary
@@ -25,6 +25,7 @@ var _retarget := 0.0
 var _flank := 0.0           ## Seconds spent circling a wreck on this approach.
 var _threat: Car            ## Whose lance I have already decided about.
 var _block_in := -1.0       ## Seconds until I raise my guard; below 0: not planned.
+var _clashed := false       ## Already decided whether to cancel this block.
 var _way := Vector2.ZERO    ## Next point on the route, worked out now and then.
 var _way_age := 99.0
 var _direct := true
@@ -206,6 +207,12 @@ func _dodge(car: Car, cars: Array[Car], dt: float) -> void:
 	if _block_in >= 0.0:
 		_block_in -= dt
 		car.block = _block_in < 0.0
+	if car.clash <= 0.0:
+		_clashed = false
+	elif not _clashed:
+		_clashed = true
+		if car.blocks > 0 and randf() < level.cancel:
+			_block_in = randf_range(0.08, 0.18)
 	if _threat:
 		if not _threat.alive() or _threat.pos.distance_to(car.pos) > 14.0 or _threat.lance_cooldown > 0.0:
 			_threat = null

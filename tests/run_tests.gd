@@ -18,10 +18,12 @@ func _initialize() -> void:
 		_test_decks()
 		_test_pickups()
 		_test_block()
+		_test_clash()
+		_test_recorder()
 		_test_bouncer()
 	if parts.is_empty() or "rival" in parts:
 		_test_rival()
-		_test_recorder()
+		_test_recorder_frames()
 	if parts.is_empty() or "ai2" in parts:
 		_test_ai_rounds(2)
 	if parts.is_empty() or "net" in parts:
@@ -503,6 +505,29 @@ func _test_rival() -> void:
 		me.think(a, m.cars, dt)
 		late += 1
 	check(absf(late * dt - me.limits.react) < 0.04, "sees a change after its reaction time (%.2f s)" % (late * dt))
+
+	# Blocked: as often as the difficulty says, and never at once, it blocks back.
+	me.level.cancel = 1.0
+	var pressed := 0
+	var soonest := 1.0
+	for i in 40:
+		a.clash = 0.0
+		me.think(a, m.cars, dt)
+		a.block = false
+		var t := 0.0
+		while t < Rules.CLASH_TIME:
+			a.clash = Rules.CLASH_TIME - t
+			t += dt
+			me.think(a, m.cars, dt)
+			if a.block:
+				pressed += 1
+				soonest = minf(soonest, t)
+				break
+	check(pressed > 25, "can block back in time (%d of 40)" % pressed)
+	check(soonest > 0.02, "but not at once (%.2f s)" % soonest)
+	var hill := ArenaMap.new(0, 1, 1)
+	check(RivalDriver.pick(1, ArenaMap.new(0, 1, 0), 4) is RivalDriver and RivalDriver.pick(1, hill, 2) is RivalDriver, "is the usual opponent")
+	check(not RivalDriver.pick(1, hill, 4) is RivalDriver, "but not in a crowd on the hill")
 	m.free()
 
 	for goal in 2:
@@ -526,7 +551,7 @@ func _test_rival() -> void:
 		m.free()
 
 
-func _test_recorder() -> void:
+func _test_recorder_frames() -> void:
 	print("recorder")
 	var m := JoustMatch.new(ArenaMap.flat())
 	m.endless = true
@@ -926,9 +951,128 @@ func parry(early: float, off: float, wreck := false, speed := 14.0, mine := 0.0)
 			b.block = true
 			done = true
 		m.step(1.0 / 120)
+	while not m._clashes.is_empty():
+		m.step(1.0 / 120)
 	var r := [100.0 - m.cars[0].rider_hp, 100.0 - b.rider_hp]
 	m.free()
 	return r
+
+
+## A charges B, who blocks `early` seconds before the hit. A blocks back `after`
+## seconds into the clash (below 0: never). Returns the match just after it is settled.
+func clash(early: float, after: float, blocks := 1, wreck := false) -> JoustMatch:
+	var m := duel()
+	place(m, 16, 14, 0)
+	var a := m.cars[0]
+	var b := m.cars[1]
+	a.blocks = blocks
+	b.lance_cooldown = 9.0
+	if wreck:
+		b.car_hp = 0
+	var raised := false
+	for i in 200:
+		if a.lance_cooldown > 0.0:
+			break
+		if not raised and (b.pos.x - a.pos.x - Rules.LANCE_LENGTH - Rules.CAR_RADIUS) / a.vel.x < early:
+			raised = true
+			b.block = true
+		m.step(1.0 / 120)
+	var t := 0.0
+	var pressed := false
+	while t < Rules.CLASH_TIME + 0.2 and maxf(absf(a.vel.x), absf(b.vel.x)) < Rules.BLOCK_KICK * 0.9:
+		if after >= 0.0 and t >= after and not pressed:
+			pressed = true
+			a.block = true
+		var frozen := m._hitstop > 0.0
+		m.step(1.0 / 120)
+		if not frozen:
+			t += 1.0 / 120
+	return m
+
+
+func _test_clash() -> void:
+	print("cancelling a block")
+	for early: float in [0.08, 0.25]:
+		var kind := "perfect" if early < Rules.PERFECT_TIME else "ordinary"
+		var m := clash(early, -1.0)
+		check(m.cars[0].vel.x < -Rules.BLOCK_KICK * 0.9 and absf(m.cars[1].vel.x) < 8.0, "%s block: the attacker is thrown off" % kind)
+		check((m.cars[0].rider_hp < 100.0) == (kind == "perfect"), "and only a perfect one hurts them")
+		m.free()
+		m = clash(early, 0.12)
+		check(m.cars[1].vel.x > Rules.BLOCK_KICK * 0.9 and absf(m.cars[0].vel.x) < 8.0, "%s block cancelled: the blocker is thrown off instead" % kind)
+		check(m.cars[0].rider_hp == 100.0 and m.cars[0].blocks == 0, "nothing goes back, and it costs a block")
+		# Straight back onto the blocker's lance: it has to recover first.
+		check(m.cars[1].guard == 0.0 and m.cars[1].lance_cooldown > Rules.STRIKE_COOLDOWN - 0.1, "the blocker's shield is gone and their lance is out of action")
+		m.cars[0].pos = m.cars[1].pos - Vector2(6.5, 0)
+		m.cars[0].vel = Vector2(4, 0)
+		m.cars[1].vel = Vector2(-6, 0)
+		m.cars[1].lance_angle = PI
+		m.cars[1].aim = PI
+		run(m, 0.3)
+		check(m.cars[0].rider_hp == 100.0, "so they cannot hurt the canceller")
+		m.free()
+	for late: Array in [[Rules.CLASH_TIME + 0.05, 1, "too late"], [0.1, 0, "no blocks left"]]:
+		var m := clash(0.08, late[0], late[1])
+		check(m.cars[0].vel.x < -Rules.BLOCK_KICK * 0.9 and m.cars[0].rider_hp < 100.0, "%s: no cancel" % late[2])
+		m.free()
+	_test_starting_points()
+	_test_cue()
+	var w := clash(0.08, -1.0, 1, true)
+	check(w.cars[0].vel.x > -5.0 and w.cars[0].clash == 0.0, "a wreck's half block throws nobody")
+	w.free()
+
+
+## Tells the player who can block back, and nobody else.
+func _test_cue() -> void:
+	for blocks in 2:
+		var m := duel()
+		m.cars[0].driver = PlayerDriver.new()
+		place(m, 6.6, 14, 0)
+		m.cars[0].blocks = blocks
+		m.cars[1].lance_cooldown = 9.0
+		m.cars[1].block = true
+		var most := [0.0, 0.0]
+		for i in 120:
+			m.step(1.0 / 120)
+			for k in 2:
+				most[k] = maxf(most[k], m.cars[k].cue)
+		check((most[0] > Rules.CLASH_TIME * 0.9) == (blocks > 0) and most[1] == 0.0 and m.cars[0].cue == 0.0, "with %d blocks left, %s" % [blocks, "the player is told to block back, for as long as they can" if blocks else "nobody is told to"])
+		m.free()
+
+
+func _test_starting_points() -> void:
+	var m := duel()
+	var c := m.cars[0]
+	c.start_blocks = 3
+	c.start_jumps = 0
+	m.start_round()
+	check(c.blocks == 3 and c.jumps == 0 and m.cars[1].blocks == Rules.BLOCK_START, "start with as many blocks and jumps as were chosen")
+	m._bring_back(c)
+	check(c.blocks == 3 and c.jumps == 0, "also when put back in King of the Hill")
+	m.free()
+
+
+## What a recording says about a block being cancelled, and not.
+func _test_recorder() -> void:
+	print("recorder")
+	for press: bool in [true, false]:
+		var m := duel()
+		var rec := Recorder.new(m, ["human", "old"])
+		place(m, 6.6, 14, 0)
+		m.cars[1].lance_cooldown = 9.0
+		m.cars[1].block = true
+		var wait := 12
+		for i in 90:
+			m.step(1.0 / 120)
+			rec.sample()
+			if m.cars[0].clash > 0.0:
+				wait -= 1
+				m.cars[0].block = press and wait == 0
+		var said := rec.events.filter(func(e: Array) -> bool: return e[3] == 0).map(func(e: Array) -> String: return e[0])
+		check(said == (["locked", "cancelled", "guard"] if press else ["locked", "thrown"]), "notes what happened: %s" % [said])
+		check(rec.frames.size() > 0 and rec.frames.size() % (Car.PACKED * 2) == 0, "and where the cars were")
+		rec.free()
+		m.free()
 
 
 func _test_block() -> void:
@@ -1035,6 +1179,42 @@ func _test_net_blocks() -> void:
 		check(r[0] > 5 and r[1] == 0, "%d ms ping: a block timed on their own screen is perfect %s" % [delay * 2000, r])
 	var missed := _remote_block(0.06, 0.05, -9.0)
 	check(missed[0] == 0 and missed[1] > 5, "no block, no mercy %s" % [missed])
+	for delay: float in [0.02, 0.06]:
+		check(_remote_cancel(delay, 0.05), "%d ms ping: blocking back 0.05 s after seeing the block cancels it" % (delay * 2000))
+	check(not _remote_cancel(0.02, 0.5), "but not half a second after")
+
+
+## A remote player strikes the host, who blocks; the player blocks back `wait`
+## seconds after that shows on their screen. True if the host is thrown off.
+func _remote_cancel(delay: float, wait: float) -> bool:
+	var guarder := Guarder.new()
+	var p := Pair.new(delay, 0.0, guarder, Dummy.new())
+	p.run(4.0)
+	for g: JoustMatch in [p.host.game, p.client.game]:
+		g.map.solids.clear()
+		g.map.obstacles.clear()
+		g.map.pickups.clear()
+	var a := p.host.game.cars[0]
+	var b := p.host.game.cars[1]
+	a.reset(Vector2(-5, 0), 0.0)
+	b.reset(Vector2(8, 0), PI)
+	b.vel = Vector2(-14, 0)
+	a.lance_cooldown = 9.0
+	var s := {"since": -1.0, "pressed": false, "thrown": 0.0}
+	p.run(1.5, func() -> void:
+		var gap := b.pos.x - a.pos.x - Rules.LANCE_LENGTH - Rules.CAR_RADIUS
+		if s.since < 0.0 and b.vel.x < -5.0 and gap / -b.vel.x < 0.08:
+			a.block = true
+		if b.clash > 0.0 and s.since < 0.0:
+			s.since = 0.0
+		elif s.since >= 0.0:
+			s.since += 1.0 / 120
+		if s.since > delay + wait and not s.pressed:
+			s.pressed = true
+			guarder.now = true
+		s.thrown = minf(s.thrown, a.vel.x))
+	p.done()
+	return s.since >= 0.0 and s.thrown < -Rules.BLOCK_KICK * 0.9
 
 
 ## An altered client: flips its aim every tick, wants 50x throttle, sends junk.
