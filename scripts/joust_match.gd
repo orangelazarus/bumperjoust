@@ -31,12 +31,15 @@ var online := false          ## A NetSession calls step(); no freeze frames.
 var replica := false         ## Following a remote host: move cars, judge nothing.
 var ping_ms := -1
 var _hitstop := 0.0
+var _ember_mat: StandardMaterial3D
 var _toughness := 1.0
 var _count := 0
 var haywire := true          ## Broken cars drive themselves.
 var _broken := false         ## Every car left is a wreck.
 var _last_call := false      ## Players have been told what decides the round.
 var _late: Array[Dictionary] = []  ## Strikes waiting for a remote player's block.
+var trail: Array[Dictionary] = []  ## Burning pieces of ground, {a, b, by, left}, left by dragged lances.
+var _drags := {}             ## Per car dragging its lance: where the next piece starts, and since when.
 var _clashes: Array[Dictionary] = [] ## Blocks that the attacker can still cancel.
 
 
@@ -70,6 +73,8 @@ func start_round() -> void:
 	_hitstop = 0.0
 	_late.clear()
 	_clashes.clear()
+	trail.clear()
+	_drags.clear()
 
 
 func _physics_process(dt: float) -> void:
@@ -114,6 +119,8 @@ func step(dt: float) -> void:
 	_settle_clashes(dt)
 	_settle_late(dt)
 	_lances()
+	_drag_lances(dt)
+	_burn(dt)
 	for i in cars.size():
 		for j in range(i + 1, cars.size()):
 			_bump(cars[i], cars[j])
@@ -156,6 +163,7 @@ func _move(car: Car, dt: float) -> void:
 	_obstacles(car)
 	_solids(car)
 	var landing := car.settle(dt)
+	car.rest_lance()
 	if landing > 5.0:
 		_play("thud", car.pos, landing / 25.0)
 
@@ -366,6 +374,58 @@ func _lances() -> void:
 			_late.append(s)
 		else:
 			_apply_strike(s.a, s.b, s.dir, s.closing, s.offset, s.height, s.wreck, s.brought)
+
+
+## A lance dragged along the ground throws sparks and leaves a burning trail.
+func _drag_lances(dt: float) -> void:
+	for car in cars:
+		# A lance that is recovering, blocking or in somebody's way is held up.
+		if phase != Phase.FIGHT or not car.lance_down or car.lance_cooldown > 0.0 or car.guard > 0.0 or car.lance_blocked:
+			_drags.erase(car)
+			continue
+		var tip := car.lance_origin() + car.lance_dir3() * Rules.LANCE_LENGTH
+		var d: Dictionary = _drags.get_or_add(car, {"from": tip, "time": 0.0, "count": 0})
+		d.time += dt
+		var gone := tip.distance_to(d.from)
+		if gone >= Rules.DRAG_STEP:
+			if absf(tip.y - d.from.y) < Rules.STEP:  # Else it dropped off an edge.
+				trail.append({"a": d.from, "b": tip, "by": car, "left": Rules.TRAIL_TIME})
+				_fx("trail", [d.from, tip])
+				if d.count % 3 == 0:
+					_play("scrape", car.pos, 0.2)
+				d.count += 1
+			d.from = tip
+			d.time = 0.0
+		elif d.time > Rules.DRAG_STEP / Rules.DRAG_SPEED:
+			d.from = tip
+			d.time = 0.0
+
+
+## Trails hurt every working car that touches them, except whoever made them:
+## with the lance in front, they drive over their own at once.
+func _burn(dt: float) -> void:
+	for t: Dictionary in trail:
+		t.left -= dt
+	trail = trail.filter(func(t: Dictionary) -> bool: return t.left > 0.0)
+	if phase != Phase.FIGHT:
+		return
+	for car in cars:
+		if car.singed > 0.0 or not car.alive() or car.wrecked():
+			continue
+		for t in trail:
+			if t.by == car or absf(car.y - minf(t.a.y, t.b.y)) > Rules.TRAIL_CLEAR:
+				continue
+			var near := Geometry2D.get_closest_point_to_segment(car.pos, Vector2(t.a.x, t.a.z), Vector2(t.b.x, t.b.z))
+			if near.distance_to(car.pos) > Rules.TRAIL_REACH:
+				continue
+			car.singed = Rules.TRAIL_WAIT
+			var amount := Rules.TRAIL_DAMAGE / _toughness
+			_hurt(t.by, car, 0.0, amount)
+			_play("zap", car.pos, 0.6)
+			_sparks(Vector3(near.x, car.y + 0.3, near.y), 14)
+			_popup(_over(car), "%d burn" % roundi(amount), Color(1, 0.6, 0.2), 0.9)
+			_after_damage(car, true, false, Vector2.ZERO, 0.0)
+			break
 
 
 func _settle_late(dt: float) -> void:
@@ -813,6 +873,8 @@ func show_effect(kind: String, args: Array) -> void:
 			_draw_popup(args[0], args[1], args[2], args[3])
 		"sparks":
 			_draw_sparks(args[0], args[1])
+		"trail":
+			_draw_trail(args[0], args[1])
 		"shake":
 			shake.emit(args[0], args[1])
 		"say":
@@ -909,3 +971,42 @@ func _draw_sparks(at: Vector3, amount: int) -> void:
 	add_child(p)
 	p.emitting = true
 	p.finished.connect(p.queue_free)
+
+
+## A piece of burning ground: a glowing strip that narrows as it dies, with embers.
+func _draw_trail(a: Vector3, b: Vector3) -> void:
+	if not is_inside_tree():
+		return
+	_draw_sparks(b, 6)
+	if _ember_mat == null:
+		_ember_mat = StandardMaterial3D.new()
+		_ember_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		_ember_mat.albedo_color = Color(1.0, 0.45, 0.1)
+	var along := (b - a).normalized()
+	var side := along.cross(Vector3.UP).normalized()
+	var strip := MeshInstance3D.new()
+	var box := BoxMesh.new()
+	box.size = Vector3(a.distance_to(b) + 0.1, 0.04, 0.3)
+	box.material = _ember_mat
+	strip.mesh = box
+	strip.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	strip.transform = Transform3D(Basis(along, side.cross(along), side), (a + b) * 0.5 + Vector3.DOWN * (Rules.LANCE_REST - 0.02))
+	add_child(strip)
+	var p := CPUParticles3D.new()
+	p.amount = 5
+	p.lifetime = 0.5
+	p.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
+	p.emission_box_extents = Vector3(box.size.x * 0.5, 0.02, 0.1)
+	p.direction = Vector3.UP
+	p.spread = 30
+	p.initial_velocity_min = 1.0
+	p.initial_velocity_max = 3.0
+	p.gravity = Vector3(0, -4, 0)
+	var dot := BoxMesh.new()
+	dot.size = Vector3.ONE * 0.08
+	dot.material = _ember_mat
+	p.mesh = dot
+	strip.add_child(p)
+	var t := strip.create_tween()
+	t.tween_property(strip, "scale:z", 0.25, Rules.TRAIL_TIME).set_ease(Tween.EASE_IN).set_trans(Tween.TRANS_QUAD)
+	t.tween_callback(strip.queue_free)

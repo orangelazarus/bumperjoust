@@ -63,6 +63,16 @@ const FACE_HIGH := 2.0
 const FACE_OFFSET := 0.3
 const FACE_DAMAGE := 1.4
 
+# --- Dragging the lance along the ground ---
+const LANCE_REST := 0.06     ## The lance stays this far above the ground.
+const DRAG_STEP := 0.8       ## The trail is laid in pieces this long...
+const DRAG_SPEED := 3.5      ## ...and only while the tip goes at least this fast.
+const TRAIL_TIME := 2.5      ## Seconds a piece keeps burning.
+const TRAIL_REACH := 1.0     ## Closer than this to a car's middle, it burns the car.
+const TRAIL_CLEAR := 0.5     ## Wheels this far above it are clear of it.
+const TRAIL_DAMAGE := 5.0    ## To the car, never the rider...
+const TRAIL_WAIT := 0.5      ## ...and again after this long, for whoever stays on it.
+
 # --- Blocking ---
 const BLOCK_START := 1       ## Blocks at the start of a round. Raising the guard costs one, hit or miss.
 const BLOCK_MAX := 3
