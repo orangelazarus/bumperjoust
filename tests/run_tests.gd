@@ -17,6 +17,7 @@ func _initialize() -> void:
 		_test_stalemate()
 		_test_vertical()
 		_test_decks()
+		_test_drag()
 		_test_pickups()
 		_test_block()
 		_test_clash()
@@ -24,6 +25,8 @@ func _initialize() -> void:
 		_test_bouncer()
 	if parts.is_empty() or "rival" in parts:
 		_test_rival()
+		_test_rival_fire()
+		_test_rival_drag()
 		_test_recorder_frames()
 	if parts.is_empty() or "ai2" in parts:
 		_test_ai_rounds(2)
@@ -436,6 +439,78 @@ func _test_decks() -> void:
 		m.free()
 
 
+## Lowest that any part of the lance is above what is under it.
+func clearance(car: Car) -> float:
+	var least := INF
+	for i in range(1, 23):
+		var p := car.lance_origin() + car.lance_dir3() * Rules.LANCE_LENGTH * i / 22.0
+		least = minf(least, p.y - car.map.ground(Vector2(p.x, p.z), car.y + Rules.LANCE_HEIGHT + 0.3 - Rules.STEP))
+	return least
+
+
+func _test_drag() -> void:
+	print("dragging the lance")
+	for arena in ArenaMap.ARENAS.size():
+		var m := JoustMatch.new(ArenaMap.new(arena, 0))
+		m.add_car(Car.new("A", Color.RED), Dummy.new())
+		m.add_car(Car.new("B", Color.BLUE), Dummy.new())
+		m.start_round()
+		m.phase = JoustMatch.Phase.FIGHT
+		var a := m.cars[0]
+		m.cars[1].pos = Vector2(0, m.map.half_z - 2.0)
+		(a.driver as Dummy).gas = 0.7
+		var least := INF
+		# Over every ramp and deck and off the edges, sweeping the lance about.
+		for s in m.map.solids:
+			for way: float in [0.0, PI * 0.5, PI, PI * 1.5]:
+				a.reset(s.rect.get_center() - Vector2.from_angle(way) * 2.0, way)
+				a.vel = Vector2.from_angle(way) * 8.0
+				a.aim_pitch = Rules.PITCH_DOWN
+				for i in 200:
+					a.aim = way + sin(i * 0.05) * 2.0
+					m.step(1.0 / 120)
+					least = minf(least, clearance(a))
+		check(least > -0.06, "%s: the lance stays out of the ground (%.2f m)" % [ArenaMap.ARENAS[arena].name, least])
+		m.free()
+
+	var m := duel()
+	var a := m.cars[0]
+	var b := m.cars[1]
+	# A drives by, dragging; B then crosses the trail behind it.
+	var cross := func(pitch: float, speed: float, height: float, wait: float) -> float:
+		place(m, 20, speed, 0)
+		m.trail.clear()
+		b.reset(Vector2(30, 15), PI / 2)
+		a.aim_pitch = pitch
+		run(m, 1.0)
+		a.aim_pitch = 0.0
+		a.vel = Vector2.ZERO
+		run(m, wait)
+		b.reset(Vector2(-3, -4), PI / 2)
+		b.y = height
+		b.vel = Vector2(0, 12)
+		b.grounded = height == 0.0
+		b.vy = 0.0 if height == 0.0 else 6.0
+		run(m, 0.6)
+		return 100.0 - b.car_hp
+	var points := a.points
+	var burnt: float = cross.call(-0.6, 12.0, 0.0, 0.1)
+	check(burnt == Rules.TRAIL_DAMAGE and b.rider_hp == 100 and is_equal_approx(a.points - points, burnt), "crossing a trail costs the car %.0f, and scores" % burnt)
+	check(a.car_hp == 100, "whoever made it is safe")
+	check(cross.call(-0.2, 12.0, 0.0, 0.1) == 0.0, "no trail with the lance off the ground")
+	check(cross.call(-0.6, 0.0, 0.0, 0.1) == 0.0, "nor with it lying still")
+	check(cross.call(-0.6, 12.0, 1.0, 0.1) == 0.0, "a jump clears it")
+	check(cross.call(-0.6, 12.0, 0.0, Rules.TRAIL_TIME) == 0.0, "it burns out")
+	m.trail.clear()
+	cross.call(-0.6, 12.0, 0.0, 0.0)
+	b.reset(Vector2(-3, 0), 0.0)
+	run(m, 1.2)
+	check(b.car_hp < 100 - Rules.TRAIL_DAMAGE * 1.5, "staying on it keeps hurting (%.0f left)" % b.car_hp)
+	m.start_round()
+	check(m.trail.is_empty(), "gone by the next round")
+	m.free()
+
+
 func _test_pickups() -> void:
 	print("jump pickups")
 	var m := JoustMatch.new()
@@ -645,6 +720,28 @@ func _test_rival() -> void:
 	check(soonest > Rules.CLASH_EARLY, "but never too soon to count (%.2f s)" % soonest)
 	m.free()
 
+	# The last seconds: it knows whether it needs points.
+	var needs := []
+	for want: Array in [[60.0, 10.0, 80.0], [15.0, 10.0, 80.0], [0.0, 10.0, 80.0], [0.0, 80.0, 10.0], [0.0, 80.0, 79.0]]:
+		m = duel()
+		var one := RivalDriver.pick(1, m.map, 2)
+		m.cars[0].driver = one
+		m.clock = want[0]
+		m.cars[0].points = want[1]
+		m.cars[1].points = want[2]
+		one._watch(m.cars[0], m.cars)
+		needs.append(snappedf(one._need(m.cars[0]), 0.01))
+		m.free()
+	check(needs == [0.0, 0.5, 1.0, -1.0, -0.02], "minds the points only when time runs out %s" % [needs])
+	m = JoustMatch.new(ArenaMap.new(0, 0, 1))
+	m.add_car(Car.new("A", Color.RED), RivalDriver.pick(1, m.map, 2))
+	m.add_car(Car.new("B", Color.BLUE), Dummy.new())
+	m.start_round()
+	m.clock = 1.0
+	m.cars[0].driver._watch(m.cars[0], m.cars)
+	check(m.cars[0].driver._need(m.cars[0]) == 0.0, "and never on the hill, where they do not count")
+	m.free()
+
 	# A crowded hill: it stays up there to stop their clock, and shoves.
 	var up := {}
 	for contest: float in [0.0, RivalDriver.MOB]:
@@ -689,6 +786,85 @@ func _test_rival() -> void:
 			finished += int(m.phase == JoustMatch.Phase.ROUND_END)
 		check(inside and finished == 4, "rounds finish, goal %d" % goal)
 		m.free()
+
+
+## Drives a computer at a burning line, somebody standing far behind it, many
+## times. Returns how often it got burnt, and what it had decided.
+func _face_fire(level: int, minds: float, car_hp: float, age: float) -> Array:
+	var m := duel()
+	var a := m.cars[0]
+	var burnt := 0
+	var chose := {}
+	for i in 100:
+		var me := RivalDriver.new(level, RivalDriver.STYLES.allround.merged({"fire": minds}))
+		a.driver = me
+		place(m, 34, 11, 0)
+		a.car_hp = car_hp
+		a.jumps = 0
+		m.cars[1].rider_hp = 100
+		m.clock = 90.0
+		m.trail.clear()
+		for k in 8:
+			m.trail.append({"a": Vector3(-6, 0, k - 4.0), "b": Vector3(-6, 0, k - 3.0), "by": m.cars[1], "left": Rules.TRAIL_TIME - age})
+		var seen := {}
+		for t in 240:
+			m.step(1.0 / 120)
+			seen[me._fire] = true
+		for f: int in seen:
+			chose[f] = chose.get(f, 0) + 1
+		burnt += int(a.car_hp < car_hp)
+	m.free()
+	return [burnt, chose]
+
+
+func _test_rival_fire() -> void:
+	print("rival driver and burning trails")
+	var blind: Array = _face_fire(1, 0.0, 100, 0.5)
+	var fresh: Array = _face_fire(1, 1.0, 100, 0.5)
+	var hurt: Array = _face_fire(1, 1.0, 30, 0.5)
+	var easy: Array = _face_fire(0, 1.0, 30, 0.5)
+	var hard: Array = _face_fire(2, 1.0, 30, 0.5)
+	print("  burnt of 100: not minding %d, whole car %d, broken-down car %d; that on easy %d, on hard %d" % [blind[0], fresh[0], hurt[0], easy[0], hard[0]])
+	check(fresh[0] < blind[0] - 15, "avoids some trails")
+	check(hurt[0] < fresh[0], "more so with little left of the car")
+	check(hard[0] < easy[0] and hard[0] > 0, "better drivers more often, but nobody always")
+	var kinds: Dictionary = fresh[1]
+	check(kinds.has(RivalDriver.Fire.UNSEEN) and kinds.has(RivalDriver.Fire.THROUGH) and kinds.has(RivalDriver.Fire.AROUND), "some go unnoticed, some are worth it, some are not %s" % kinds)
+
+
+## Metres of trail a computer leaves while it drives away from somebody `gap` behind.
+func _flee(drags: float, gap: float) -> float:
+	var m := duel()
+	var me := RivalDriver.new(1, RivalDriver.STYLES.allround.merged({"drag": drags}))
+	var a := m.cars[0]
+	a.driver = me
+	place(m, gap, 0, 0)
+	a.reset(Vector2(-10, 0), PI)
+	a.vel = Vector2(-10, 0)
+	m.cars[1].reset(Vector2(-10 + gap, 0), PI)
+	m.cars[1].vel = Vector2(-10, 0)
+	var laid := [0]
+	m.effect.connect(func(kind: String, _args: Array) -> void: laid[0] += int(kind == "trail"))
+	for i in 120:
+		me._decide_in = 9.0
+		me.plan = RivalDriver.Plan.RUN_UP
+		me._goal = Vector2(-28, 0)
+		if i == 1:
+			me._refind()
+			me._dragging = drags > 0.0
+		m.cars[1].pos = a.pos + Vector2(gap, 0)  # Keeps up.
+		m.cars[1].vel = a.vel
+		m.step(1.0 / 120)
+	m.free()
+	return laid[0] * Rules.DRAG_STEP
+
+
+func _test_rival_drag() -> void:
+	print("rival driver leaving trails")
+	var far := _flee(1.0, 11.0)
+	check(far > 2.0, "drags its lance when somebody is coming after it (%.1f m)" % far)
+	check(_flee(0.0, 11.0) == 0.0, "not when it is not in the mood")
+	check(_flee(1.0, 5.0) == 0.0, "nor when they are so close that it needs the lance")
 
 
 func _test_recorder_frames() -> void:

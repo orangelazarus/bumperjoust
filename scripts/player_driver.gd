@@ -64,6 +64,8 @@ func think(car: Car, _cars: Array[Car], dt: float) -> void:
 			aim_mode = Aim.KEYS
 			_rel = angle_difference(car.heading, car.lance_angle)
 			_rel_pitch = car.lance_pitch
+		if tilt > 0.0:
+			_rel_pitch = maxf(_rel_pitch, car.lance_pitch)  # The ground may have stopped it.
 		_rel_pitch = clampf(_rel_pitch + tilt * car.lance_turn() * 0.5 * dt, Rules.PITCH_DOWN, Rules.PITCH_UP)
 
 	var pad := _pad()

@@ -40,6 +40,8 @@ var clash := 0.0             ## My strike was just blocked: seconds left to canc
 var clash_early := 0.0       ## Seconds left of that in which a press to block is ignored.
 var cue := 0.0               ## Looks only: seconds left of telling the player to block back.
 var lance_blocked := false   ## Someone is inside the lance's reach.
+var lance_down := false      ## The tip is being pressed onto the ground.
+var singed := 0.0            ## Seconds until a burning trail can hurt again.
 var car_hp := Rules.MAX_HP
 var rider_hp := Rules.MAX_HP
 var since_contact := 99.0
@@ -150,6 +152,8 @@ func reset(p_pos: Vector2, p_heading: float) -> void:
 	steer = 0.0
 	lance_cooldown = 0.0
 	lance_blocked = false
+	lance_down = false
+	singed = 0.0
 	since_contact = 99.0
 	car_hp = Rules.MAX_HP
 	rider_hp = Rules.MAX_HP
@@ -175,6 +179,7 @@ func remount() -> void:
 
 func integrate(dt: float) -> void:
 	since_contact += dt
+	singed = maxf(0.0, singed - dt)
 	lance_cooldown = maxf(0.0, lance_cooldown - dt)
 	if alive():
 		lance_angle = rotate_toward(lance_angle, aim, lance_turn() * dt)
@@ -283,6 +288,36 @@ func settle(dt: float) -> float:
 		_drift_y -= floor_y - y
 		y = floor_y
 	return 0.0
+
+
+## The ground stops the lance: call after moving. Whatever is under any part of
+## it holds it up. Decks too high to rest on are walls, as for the lance's strikes.
+func rest_lance() -> void:
+	var from := lance_origin()
+	var flat := lance_dir()
+	var highest := from.y + 0.3 - Rules.STEP
+	lance_down = false
+	# On open floor only the tip can touch. Near a deck or ramp any part can.
+	var parts := 1
+	for s in map.solids:
+		if s.nearest(pos).distance_to(pos) < Rules.LANCE_LENGTH:
+			parts = 20
+			break
+	# Raising it moves the tip outwards, perhaps over something higher.
+	for turn in 4:
+		var lowest := -PI
+		var by_tip := false
+		for i in range(1, parts + 1):
+			var r := Rules.LANCE_LENGTH * i / parts
+			var under := map.ground(pos + flat * r * cos(lance_pitch), highest) + Rules.LANCE_REST
+			var need := asin(clampf((under - from.y) / r, -1.0, 1.0))
+			if need >= lowest:
+				lowest = need
+				by_tip = i == parts
+		if lance_pitch >= lowest:
+			return
+		lance_pitch = lowest
+		lance_down = by_tip and alive() and aim_pitch < lowest
 
 
 ## Ram damage lands on the car; once the car is dead some reaches the rider.
